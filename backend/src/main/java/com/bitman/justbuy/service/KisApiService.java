@@ -403,9 +403,13 @@ public class KisApiService {
     }
 
     private HttpHeaders buildHeaders(String trId) {
+        return buildHeaders(trId, getAccessToken());
+    }
+
+    private HttpHeaders buildHeaders(String trId, String token) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("authorization", "Bearer " + getAccessToken());
+        headers.set("authorization", "Bearer " + token);
         headers.set("appkey", kisProperties.appKey());
         headers.set("appsecret", kisProperties.appSecret());
         headers.set("tr_id", trId);
@@ -969,7 +973,11 @@ public class KisApiService {
     }
 
     public SourceBatch<RankedStock> fetchForeignNetBuyRankingSnapshot(int limit) {
-        if (!isAvailable() || limit <= 0) return SourceBatch.unavailable();
+        return fetchForeignNetBuyRankingSnapshot(limit, Long.MAX_VALUE);
+    }
+
+    SourceBatch<RankedStock> fetchForeignNetBuyRankingSnapshot(int limit, long deadlineNanos) {
+        if (!isAvailable() || limit <= 0 || rankingDeadlineReached(deadlineNanos)) return SourceBatch.unavailable();
         int resultLimit = Math.min(limit, 100);
         Duration ttl = Duration.ofMinutes(1);
 
@@ -979,7 +987,8 @@ public class KisApiService {
             try {
                 List<RankedStock> rows = objectMapper.readValue(cached.data(),
                     objectMapper.getTypeFactory().constructCollectionType(List.class, RankedStock.class));
-                return new SourceBatch<>(rows, cached.expiry().minus(ttl), true);
+                return rankingDeadlineReached(deadlineNanos) ? SourceBatch.unavailable()
+                    : new SourceBatch<>(rows, cached.expiry().minus(ttl), true);
             } catch (Exception ignored) {}
         }
 
@@ -992,9 +1001,10 @@ public class KisApiService {
                 + "&FID_RANK_SORT_CLS_CODE=0"
                 + "&FID_ETC_CLS_CODE=0";
 
-            HttpHeaders headers = buildHeaders("FHPTJ04400000");
-            ResponseEntity<String> resp = exchange(restTemplate, url, HttpMethod.GET, new HttpEntity<>(headers));
-            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) return SourceBatch.unavailable();
+            ResponseEntity<String> resp = exchangeRanking(url, "FHPTJ04400000", deadlineNanos);
+            if (resp == null || !resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                return SourceBatch.unavailable();
+            }
 
             JsonNode root = objectMapper.readTree(resp.getBody());
             if (!"0".equals(root.path("rt_cd").asText(""))) return SourceBatch.unavailable();
@@ -1026,6 +1036,7 @@ public class KisApiService {
 
             stocks.sort(Comparator.comparingLong(RankedStock::foreignNetBuy).reversed().thenComparing(RankedStock::code));
             stocks = List.copyOf(stocks.subList(0, Math.min(resultLimit, stocks.size())));
+            if (rankingDeadlineReached(deadlineNanos)) return SourceBatch.unavailable();
             Instant fetchedAt = Instant.now();
             if (complete) cache.put(cacheKey, new CachedEntry(objectMapper.writeValueAsString(stocks), fetchedAt.plus(ttl)));
             return new SourceBatch<>(stocks, fetchedAt, complete);
@@ -1050,8 +1061,12 @@ public class KisApiService {
     }
 
     public SourceBatch<RankedStock> fetchRealtimeVolumeRankingSnapshot(int limit) {
+        return fetchRealtimeVolumeRankingSnapshot(limit, Long.MAX_VALUE);
+    }
+
+    SourceBatch<RankedStock> fetchRealtimeVolumeRankingSnapshot(int limit, long deadlineNanos) {
         return fetchRankingSnapshot("kis_rt_rank_volume_structured_" + limit, "FHPST01710000",
-            "/uapi/domestic-stock/v1/quotations/volume-rank", "J", limit, false, Duration.ofSeconds(50), false);
+            "/uapi/domestic-stock/v1/quotations/volume-rank", "J", limit, false, Duration.ofSeconds(50), false, deadlineNanos);
     }
 
     public List<RankedStock> fetchRealtimeTurnoverRankingStocks(int limit) {
@@ -1059,16 +1074,24 @@ public class KisApiService {
     }
 
     public SourceBatch<RankedStock> fetchRealtimeTurnoverRankingSnapshot(int limit) {
+        return fetchRealtimeTurnoverRankingSnapshot(limit, Long.MAX_VALUE);
+    }
+
+    SourceBatch<RankedStock> fetchRealtimeTurnoverRankingSnapshot(int limit, long deadlineNanos) {
         return fetchRankingSnapshot("kis_rt_rank_turnover_structured_" + limit, "FHPST01710000",
-            "/uapi/domestic-stock/v1/quotations/volume-rank", "J", limit, false, Duration.ofSeconds(50), true);
+            "/uapi/domestic-stock/v1/quotations/volume-rank", "J", limit, false, Duration.ofSeconds(50), true, deadlineNanos);
     }
     public List<RankedStock> fetchRealtimeGainersRankingStocks(int limit) {
         return fetchRealtimeGainersRankingSnapshot(limit).rows();
     }
 
     public SourceBatch<RankedStock> fetchRealtimeGainersRankingSnapshot(int limit) {
+        return fetchRealtimeGainersRankingSnapshot(limit, Long.MAX_VALUE);
+    }
+
+    SourceBatch<RankedStock> fetchRealtimeGainersRankingSnapshot(int limit, long deadlineNanos) {
         return fetchRankingSnapshot("kis_rt_rank_gainers_structured_" + limit, "FHPST01700000",
-            "/uapi/domestic-stock/v1/ranking/fluctuation", "J", limit, true, Duration.ofSeconds(50), false);
+            "/uapi/domestic-stock/v1/ranking/fluctuation", "J", limit, true, Duration.ofSeconds(50), false, deadlineNanos);
     }
 
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days) {
@@ -1273,12 +1296,12 @@ public class KisApiService {
 
     private List<RankedStock> fetchRankingStocks(String cacheKey, String trId, String path, String marketDiv,
                                                 int limit, boolean sortByChange, Duration ttl) {
-        return fetchRankingSnapshot(cacheKey, trId, path, marketDiv, limit, sortByChange, ttl, false).rows();
+        return fetchRankingSnapshot(cacheKey, trId, path, marketDiv, limit, sortByChange, ttl, false, Long.MAX_VALUE).rows();
     }
 
     private SourceBatch<RankedStock> fetchRankingSnapshot(String cacheKey, String trId, String path, String marketDiv,
-            int limit, boolean sortByChange, Duration ttl, boolean turnover) {
-        if (!isAvailable() || limit <= 0) return SourceBatch.unavailable();
+            int limit, boolean sortByChange, Duration ttl, boolean turnover, long deadlineNanos) {
+        if (!isAvailable() || limit <= 0 || rankingDeadlineReached(deadlineNanos)) return SourceBatch.unavailable();
         int resultLimit = Math.min(limit, 100);
 
         CachedEntry cached = cache.get(cacheKey);
@@ -1286,7 +1309,8 @@ public class KisApiService {
             try {
                 List<RankedStock> rows = objectMapper.readValue(cached.data(),
                     objectMapper.getTypeFactory().constructCollectionType(List.class, RankedStock.class));
-                return new SourceBatch<>(rows, cached.expiry().minus(ttl), true);
+                return rankingDeadlineReached(deadlineNanos) ? SourceBatch.unavailable()
+                    : new SourceBatch<>(rows, cached.expiry().minus(ttl), true);
             } catch (Exception ignored) {}
         }
 
@@ -1314,9 +1338,10 @@ public class KisApiService {
                 + "&FID_VOL_CNT=0"
                 + "&FID_INPUT_DATE_1=";
 
-            HttpHeaders headers = buildHeaders(trId);
-            ResponseEntity<String> resp = exchange(restTemplate, url, HttpMethod.GET, new HttpEntity<>(headers));
-            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) return SourceBatch.unavailable();
+            ResponseEntity<String> resp = exchangeRanking(url, trId, deadlineNanos);
+            if (resp == null || !resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                return SourceBatch.unavailable();
+            }
 
             JsonNode root = objectMapper.readTree(resp.getBody());
             if (!"0".equals(root.path("rt_cd").asText(""))) return SourceBatch.unavailable();
@@ -1348,6 +1373,7 @@ public class KisApiService {
             }
             if (stocks.size() > resultLimit) stocks = new ArrayList<>(stocks.subList(0, resultLimit));
 
+            if (rankingDeadlineReached(deadlineNanos)) return SourceBatch.unavailable();
             Instant fetchedAt = Instant.now();
             if (complete) cache.put(cacheKey, new CachedEntry(objectMapper.writeValueAsString(stocks), fetchedAt.plus(ttl)));
             return new SourceBatch<>(stocks, fetchedAt, complete);
@@ -1355,6 +1381,25 @@ public class KisApiService {
             log.warn("[KIS] structured ranking unavailable ({})", cacheKey);
             return SourceBatch.unavailable();
         }
+    }
+
+    private ResponseEntity<String> exchangeRanking(String url, String trId, long deadlineNanos) {
+        if (deadlineNanos == Long.MAX_VALUE) {
+            return exchange(restTemplate, url, HttpMethod.GET, new HttpEntity<>(buildHeaders(trId)));
+        }
+        // Reserve the extended client's connection and read timeouts before starting the HTTP request.
+        long requestStartDeadline = deadlineNanos - TimeUnit.SECONDS.toNanos(2);
+        if (rankingDeadlineReached(requestStartDeadline)) return null;
+        String token = getAccessToken(extendedRestTemplate, deadlineNanos);
+        if (token == null || rankingDeadlineReached(requestStartDeadline)) return null;
+        var response = exchange(extendedRestTemplate, url, HttpMethod.GET,
+            new HttpEntity<>(buildHeaders(trId, token)), requestStartDeadline);
+        return rankingDeadlineReached(deadlineNanos) ? null : response;
+    }
+
+    private static boolean rankingDeadlineReached(long deadlineNanos) {
+        return deadlineNanos != Long.MAX_VALUE && (Thread.currentThread().isInterrupted()
+            || KisRestThrottle.remaining(deadlineNanos) <= 0);
     }
 
     private static boolean isRankingChange(JsonNode item) {

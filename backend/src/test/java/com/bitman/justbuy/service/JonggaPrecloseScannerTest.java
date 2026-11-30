@@ -2,12 +2,14 @@ package com.bitman.justbuy.service;
 
 import com.bitman.justbuy.dto.condition.ConditionSignalDto;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -15,8 +17,11 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -26,9 +31,57 @@ class JonggaPrecloseScannerTest {
     private final KisApiService kis = mock(KisApiService.class);
     private final JonggaPrecloseKisSource source = mock(JonggaPrecloseKisSource.class);
 
+    @BeforeEach
+    void setDefaultSupplementalSources() {
+        var empty = new KisApiService.SourceBatch<KisApiService.RankedStock>(List.of(), SCAN_AT, true);
+        when(kis.fetchForeignNetBuyRankingSnapshot(eq(40), anyLong())).thenReturn(empty);
+        when(kis.fetchRealtimeVolumeRankingSnapshot(eq(80), anyLong())).thenReturn(empty);
+        when(kis.fetchRealtimeGainersRankingSnapshot(eq(80), anyLong())).thenReturn(empty);
+    }
+
+    @Test
+    void evaluatesAQualifyingStockAtForeignRank27OutsideTheTurnoverRanking() {
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            IntStream.range(0, 6).mapToObj(i -> row("거래대금 후보 " + i, "10000" + i, "6")).toList(),
+            SCAN_AT.minusSeconds(3), true));
+        var foreignAt = SCAN_AT.minusSeconds(2);
+        when(kis.fetchForeignNetBuyRankingSnapshot(eq(40), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            IntStream.range(0, 30).mapToObj(i -> i == 26
+                ? new KisApiService.RankedStock("삼성E&A", "028050", "61200", "4.44", "1120847", 100000)
+                : row("수급 후보 " + i, Integer.toString(200000 + i), i < 19 ? "6" : "13")).toList(),
+            foreignAt, true));
+        when(kis.fetchRealtimeVolumeRankingSnapshot(eq(80), anyLong())).thenReturn(new KisApiService.SourceBatch<>(List.of(
+            row("거래량 후보", "300001", "5"), row("ETF 후보", "300002", "6")
+        ), SCAN_AT.minusSeconds(4), true));
+        when(kis.fetchRealtimeGainersRankingSnapshot(eq(80), anyLong())).thenReturn(new KisApiService.SourceBatch<>(List.of(
+            row("상승률 후보", "300003", "6"), row("거래대금 후보 0", "100000", "6.10")
+        ), SCAN_AT.minusSeconds(5), true));
+        when(source.load(anyString(), eq(SCAN_AT), anyLong())).thenReturn(Optional.empty());
+        when(source.load(eq("028050"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(samsungEaObservation()));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        var section = scanner.section().orElseThrow();
+        assertThat(section.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("028050");
+        assertThat(section.signals().getFirst().conditionChecks()).anySatisfy(check -> {
+            assertThat(check.id()).isEqualTo("technical.3");
+            assertThat(check.observedAt()).isEqualTo(foreignAt.toString());
+            assertThat(check.source()).isEqualTo("KIS 외국인 순매수 순위");
+        });
+        verify(source).load(eq("028050"), eq(SCAN_AT), anyLong());
+        verify(source).load(eq("100000"), eq(SCAN_AT), anyLong());
+        var saved = saved();
+        assertThat(saved.candidateCount()).isEqualTo(28);
+        assertThat(saved.consideredCount()).isEqualTo(28);
+        assertThat(saved.rankingCoverage()).hasSize(4);
+        assertThat(saved.assessments()).anyMatch(a -> a.stockCode().equals("028050")
+            && a.rankingSource().equals("FOREIGN_NET_BUY") && a.rankingFetchedAt().equals(foreignAt));
+    }
+
     @Test
     void measuresCandidatesAndPreservesTheSelectionAcrossARestart() {
-        when(kis.fetchRealtimeTurnoverRankingSnapshot(30)).thenReturn(new KisApiService.SourceBatch<>(
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
             List.of(row("상승 폭은 크지만 과열", "000660", "19"), row("측정된 후보", "005930", "6"),
                 row("분봉 부족", "005380", "6")), SCAN_AT.minusSeconds(2), true));
         when(source.load(eq("005930"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
@@ -52,7 +105,7 @@ class JonggaPrecloseScannerTest {
 
     @Test
     void separatesVerifiedZeroFromUnavailableAndDoesNotScanInTheAuction() {
-        when(kis.fetchRealtimeTurnoverRankingSnapshot(30)).thenReturn(
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(
             new KisApiService.SourceBatch<>(List.of(row("과열", "005930", "19")), SCAN_AT, true));
         var scanner = scanner(SCAN_AT);
         scanner.scanNow();
@@ -61,7 +114,7 @@ class JonggaPrecloseScannerTest {
             .isEqualTo("CLOSING_PRECLOSE_LAST_EMPTY");
         verifyNoInteractions(source);
 
-        when(kis.fetchRealtimeTurnoverRankingSnapshot(30)).thenReturn(KisApiService.SourceBatch.unavailable());
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(KisApiService.SourceBatch.unavailable());
         scanner.scanNow();
         assertThat(scanner.section().orElseThrow().sourceStatus()).isEqualTo("CLOSING_PRECLOSE_UNAVAILABLE");
         scanner(Instant.parse("2026-11-30T06:21:00Z")).scanNow();
@@ -70,7 +123,7 @@ class JonggaPrecloseScannerTest {
 
     @Test
     void putsStrongerClosingPositionFirstWhenTheConfirmedSetupsTie() {
-        when(kis.fetchRealtimeTurnoverRankingSnapshot(30)).thenReturn(new KisApiService.SourceBatch<>(
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
             List.of(row("거래대금 우위", "005930", "6"), row("고가에 더 가까움", "000660", "6")), SCAN_AT, true));
         when(source.load(eq("005930"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation(10850, 25_000_000_000L)));
         when(source.load(eq("000660"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
@@ -88,6 +141,54 @@ class JonggaPrecloseScannerTest {
         scanner.scanNow();
         assertThat(scanner.section()).isEmpty();
         verifyNoInteractions(kis, source);
+    }
+
+    @Test
+    void fallsBackToUsableRankingsAndIgnoresStaleOrOutdatedRows() {
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(KisApiService.SourceBatch.unavailable());
+        when(kis.fetchForeignNetBuyRankingSnapshot(eq(40), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(row("온전한 후보", "000660", "6"), row("오래된 등락률", "005930", "8")),
+            SCAN_AT.minusSeconds(5), true));
+        when(kis.fetchRealtimeVolumeRankingSnapshot(eq(80), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(row("오래된 순위", "005380", "6")), SCAN_AT.minusSeconds(91), true));
+        when(kis.fetchRealtimeGainersRankingSnapshot(eq(80), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(row("새로운 등락률", "005930", "13")), SCAN_AT, true));
+        when(source.load(eq("000660"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        var result = scanner.section().orElseThrow();
+        assertThat(result.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(result.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("000660");
+        assertThat(saved().assessments()).extracting(JonggaPrecloseScanner.Assessment::stockCode).containsExactly("000660");
+        verify(source).load(anyString(), eq(SCAN_AT), anyLong());
+    }
+
+    @Test
+    void keepsABoundedScanPartialWhenEligibleCandidatesRemainUnchecked() {
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            IntStream.range(0, 30).mapToObj(i -> row("거래대금 후보 " + i, Integer.toString(100000 + i), "6")).toList(),
+            SCAN_AT, true));
+        when(kis.fetchForeignNetBuyRankingSnapshot(eq(40), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            IntStream.range(0, 8).mapToObj(i -> row("수급 후보 " + i, Integer.toString(200000 + i), "6")).toList(),
+            SCAN_AT, true));
+        when(source.load(anyString(), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation(15000, 15_000_000_000L)));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        var snapshot = saved();
+        assertThat(snapshot.status()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(snapshot.candidateCount()).isEqualTo(38);
+        assertThat(snapshot.consideredCount()).isEqualTo(32);
+        assertThat(snapshot.signals()).isEmpty();
+        verify(source, times(32)).load(anyString(), eq(SCAN_AT), anyLong());
+    }
+
+    private JonggaPrecloseScanner.Snapshot saved() {
+        return new JonggaPrecloseSnapshotStore(data.resolve("jongga-preclose"), new ObjectMapper().findAndRegisterModules())
+            .read(LocalDate.of(2026, 11, 30)).orElseThrow();
     }
 
     private JonggaPrecloseScanner scanner(Instant at) {
@@ -108,6 +209,19 @@ class JonggaPrecloseScannerTest {
         var minutes = IntStream.range(0, 20).mapToObj(i -> new JonggaPrecloseStrategy.Minute(
             first.plusSeconds(i * 60), i == 19 ? 10600L : 10500L + 5 * i, i >= 15 ? 150L : 100L)).toList();
         var facts = new JonggaPrecloseStrategy.Facts(10200, high, turnover, 10540L, minutes);
+        return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
+    }
+
+    private static JonggaPrecloseKisSource.Observation samsungEaObservation() {
+        var first = Instant.parse("2026-11-30T05:56:00Z");
+        // KIS completed minutes from 14:56 through 15:15 KST, retained after the session.
+        long[] closes = {60800, 60900, 60900, 60800, 60900, 61000, 61100, 60900, 61000, 61000,
+            61000, 61100, 61200, 61200, 61100, 61100, 61200, 61200, 61200, 61200};
+        long[] volumes = {676, 5195, 4077, 848, 2152, 846, 8162, 5103, 4321, 1708,
+            1860, 4195, 2385, 1062, 6856, 10780, 5810, 7802, 3634, 4065};
+        var bars = IntStream.range(0, 20).mapToObj(i -> new JonggaPrecloseStrategy.Minute(
+            first.plusSeconds(i * 60), closes[i], volumes[i])).toList();
+        var facts = new JonggaPrecloseStrategy.Facts(58800, 61300, 67_595_936_750L, null, bars);
         return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
     }
 }

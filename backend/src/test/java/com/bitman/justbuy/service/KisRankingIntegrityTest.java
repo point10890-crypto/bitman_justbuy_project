@@ -8,6 +8,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -83,6 +84,68 @@ class KisRankingIntegrityTest {
         assertThat(empty.fetchedAt()).isNotNull();
         assertThat(failed.complete()).isFalse();
         assertThat(malformed.complete()).isFalse();
+    }
+
+    @Test
+    void deadlineAwareRankingsUseTheBoundedClientAndShareExistingCaches() {
+        RestTemplate bounded = mock(RestTemplate.class);
+        service.configureExtendedClient(bounded);
+        when(bounded.exchange(contains("/oauth2/tokenP"), eq(HttpMethod.POST), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("{\"access_token\":\"bounded-fixture-token\"}"));
+        when(bounded.exchange(contains("FID_BLNG_CLS_CODE=3"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":[{"hts_kor_isnm":"거래대금후보","mksc_shrn_iscd":"005930",
+                "stck_prpr":"70000","prdy_ctrt":"5","acml_vol":"1000"}]}
+                """));
+        when(bounded.exchange(contains("FID_BLNG_CLS_CODE=0"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":[{"hts_kor_isnm":"거래량후보","mksc_shrn_iscd":"000660",
+                "stck_prpr":"200000","prdy_ctrt":"6","acml_vol":"1000"}]}
+                """));
+        when(bounded.exchange(contains("/ranking/fluctuation"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":[{"hts_kor_isnm":"상승후보","stck_shrn_iscd":"035420",
+                "stck_prpr":"200000","prdy_ctrt":"7","acml_vol":"1000"}]}
+                """));
+        when(bounded.exchange(contains("/foreign-institution-total"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":[{"hts_kor_isnm":"삼성E&A","mksc_shrn_iscd":"028050",
+                "stck_prpr":"25000","prdy_ctrt":"8","acml_vol":"1000","frgn_ntby_qty":"2500"}]}
+                """));
+
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        var turnover = service.fetchRealtimeTurnoverRankingSnapshot(30, deadline);
+        var volume = service.fetchRealtimeVolumeRankingSnapshot(80, deadline);
+        var gainers = service.fetchRealtimeGainersRankingSnapshot(80, deadline);
+        var foreign = service.fetchForeignNetBuyRankingSnapshot(40, deadline);
+        assertThat(List.of(turnover, volume, gainers, foreign)).allSatisfy(batch -> {
+            assertThat(batch.complete()).isTrue();
+            assertThat(batch.fetchedAt()).isNotNull();
+            assertThat(batch.rows()).hasSize(1);
+        }).extracting(batch -> batch.rows().getFirst().code())
+            .containsExactly("005930", "000660", "035420", "028050");
+        assertThat(service.fetchRealtimeTurnoverRankingSnapshot(30)).isEqualTo(turnover);
+        assertThat(service.fetchRealtimeVolumeRankingSnapshot(80)).isEqualTo(volume);
+        assertThat(service.fetchRealtimeGainersRankingSnapshot(80)).isEqualTo(gainers);
+        assertThat(service.fetchForeignNetBuyRankingSnapshot(40)).isEqualTo(foreign);
+        assertThat(service.fetchRealtimeTurnoverRankingSnapshot(30, System.nanoTime() - 1))
+            .isEqualTo(KisApiService.SourceBatch.unavailable());
+        verify(bounded).exchange(contains("/oauth2/tokenP"), eq(HttpMethod.POST), any(), eq(String.class));
+        verify(bounded, times(4)).exchange(anyString(), eq(HttpMethod.GET),
+            argThat(entity -> "Bearer bounded-fixture-token".equals(entity.getHeaders().getFirst("authorization"))),
+            eq(String.class));
+        verifyNoInteractions(http);
+    }
+
+    @Test
+    void insufficientRankingBudgetMakesNoTokenOrProviderRequest() {
+        RestTemplate bounded = mock(RestTemplate.class);
+        service.configureExtendedClient(bounded);
+        long deadline = System.nanoTime() + Duration.ofSeconds(1).toNanos();
+
+        assertThat(service.fetchRealtimeTurnoverRankingSnapshot(30, deadline)).isEqualTo(KisApiService.SourceBatch.unavailable());
+        assertThat(service.fetchForeignNetBuyRankingSnapshot(40, deadline)).isEqualTo(KisApiService.SourceBatch.unavailable());
+        verifyNoInteractions(http, bounded);
     }
 
     @Test
