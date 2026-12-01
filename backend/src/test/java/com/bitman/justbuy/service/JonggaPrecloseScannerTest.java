@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -101,6 +102,60 @@ class JonggaPrecloseScannerTest {
         assertThat(closingReview.signals()).isEqualTo(live.signals());
         assertThat(closingReview.asOf()).isEqualTo(live.asOf());
         assertThat(scanner(Instant.parse("2026-12-01T06:04:00Z")).section()).isEmpty();
+    }
+
+    @Test
+    void publishesVerifiedRelaxedRowsOnlyWhenStrictCandidatesAreAbsent() {
+        var strict = row("삼성전자", "005930", "6");
+        var relaxed = row("KH바텍", "060720", "5.28");
+        var unknown = row("분봉 미확인", "005380", "6");
+        when(source.load(eq("060720"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(relaxedObservation()));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(relaxed, unknown), SCAN_AT, true));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        var section = scanner.section().orElseThrow();
+        assertThat(section.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(section.signals()).singleElement().satisfies(signal -> {
+            assertThat(signal.stockCode()).isEqualTo("060720");
+            assertThat(signal.status()).isEqualTo("마감 전 완화 후보");
+            assertThat(signal.conditionChecks()).allMatch(check -> "PASS".equals(check.status()));
+        });
+        assertThat(saved().strictMatchCount()).isZero();
+        assertThat(saved().relaxedMatchCount()).isEqualTo(1);
+        assertThat(scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow().signals()).isEqualTo(section.signals());
+
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(relaxed, strict), SCAN_AT, true));
+        when(source.load(eq("005930"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
+
+        scanner.scanNow();
+
+        assertThat(scanner.section().orElseThrow().signals()).extracting(ConditionSignalDto::stockCode).containsExactly("005930");
+        assertThat(saved().strictMatchCount()).isEqualTo(1);
+        assertThat(saved().relaxedMatchCount()).isNull();
+    }
+
+    @Test
+    void restoresPreviousStrategySnapshotsWithoutReevaluatingTheirFrozenSignals() throws Exception {
+        var session = data.resolve("jongga-preclose").resolve("2026-11-30");
+        Files.createDirectories(session);
+        var previous = new ObjectMapper().findAndRegisterModules().createObjectNode()
+            .put("schemaVersion", 1).put("strategy", "KRX_PRECLOSE_V1").put("date", "2026-11-30")
+            .put("minuteCutoff", SCAN_AT.toString()).put("publishedAt", SCAN_AT.toString())
+            .put("status", "CLOSING_PRECLOSE_PARTIAL");
+        previous.putArray("signals");
+        Files.writeString(session.resolve(SCAN_AT.toEpochMilli() + ".json"), previous.toString());
+
+        var restored = scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow();
+
+        assertThat(restored.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(restored.signals()).isEmpty();
+        assertThat(saved().strictMatchCount()).isNull();
+        assertThat(saved().relaxedMatchCount()).isNull();
+        verifyNoInteractions(kis, source);
     }
 
     @Test
@@ -202,6 +257,13 @@ class JonggaPrecloseScannerTest {
 
     private static JonggaPrecloseKisSource.Observation observation() {
         return observation(10650, 15_000_000_000L);
+    }
+
+    private static JonggaPrecloseKisSource.Observation relaxedObservation() {
+        var cutoff = SCAN_AT.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        var facts = new JonggaPrecloseStrategy.Facts(16030, 17460, 46_274_180_120L, 17600L,
+            JonggaPrecloseStrategyTest.khVatecMinutes(cutoff));
+        return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
     }
 
     private static JonggaPrecloseKisSource.Observation observation(long high, long turnover) {

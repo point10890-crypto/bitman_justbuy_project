@@ -61,6 +61,35 @@ class JonggaPrecloseStrategyTest {
         assertThat(JonggaPrecloseStrategy.evaluate(facts(stale, 10_030L), 8, DECISION).complete()).isFalse();
     }
 
+    @Test void measuredDecemberCandidatePassesOnlyRelaxedMomentum() {
+        Instant cutoff = Instant.parse("2026-12-01T06:16:00Z");
+        var facts = new Facts(16030, 17460, 46_274_180_120L, 17600L, khVatecMinutes(cutoff));
+        assertThat(JonggaPrecloseStrategy.evaluate(facts, 5.28, cutoff).eligible()).isFalse();
+
+        var relaxed = JonggaPrecloseStrategy.evaluateRelaxed(facts, 5.28, cutoff);
+
+        assertThat(relaxed.setups()).containsExactly("RELAXED_STRENGTH_HOLD");
+        assertThat(relaxed.complete()).isTrue();
+        assertThat(relaxed.checks()).allMatch(check -> "PASS".equals(check.status()));
+        assertThat(relaxed.checks()).filteredOn(check -> check.id().equals("technical.1")).singleElement().satisfies(check -> {
+            assertThat(check.criterion()).contains("-0.5%", "거래량");
+            assertThat(check.observedValue()).contains("-0.46%", "1.35배");
+        });
+    }
+
+    @Test void relaxedMomentumStillRequiresActualBarsLiquidityAndVolume() {
+        Instant cutoff = Instant.parse("2026-12-01T06:16:00Z");
+        List<Minute> bars = khVatecMinutes(cutoff);
+        assertThat(JonggaPrecloseStrategy.evaluateRelaxed(new Facts(16030, 17460, 100L, null, bars), 5.28, cutoff).eligible()).isFalse();
+        assertThat(JonggaPrecloseStrategy.evaluateRelaxed(new Facts(16030, 17460, 46_274_180_120L, null,
+            bars.subList(0, 19)), 5.28, cutoff).eligible()).isFalse();
+        var lowerVolume = IntStream.range(0, 20).mapToObj(i ->
+            new Minute(bars.get(i).startedAt(), bars.get(i).close(), i < 15 ? 100 : 99)).toList();
+        assertThat(JonggaPrecloseStrategy.evaluateRelaxed(new Facts(16030, 17460, 46_274_180_120L, null,
+            lowerVolume), 5.28, cutoff).eligible()).isFalse();
+        assertThat(JonggaPrecloseStrategy.evaluateRelaxed(new Facts(16030, 17460, 46_274_180_120L, null, bars), 2.99, cutoff).eligible()).isFalse();
+    }
+
     @Test void unknownPriorHighNeverQualifiesBreakoutButDoesNotEraseMeasuredStrength() {
         var result = JonggaPrecloseStrategy.evaluate(facts(bars(40, 100), null), 8, DECISION);
         assertThat(result.setups()).containsExactly("STRENGTH_CONTINUATION");
@@ -94,6 +123,16 @@ class JonggaPrecloseStrategyTest {
 
     private static Facts facts(List<Minute> bars, Long prior20High) {
         return new Facts(9_950, 10_070, 10_000_000_000L, prior20High, bars);
+    }
+
+    static List<Minute> khVatecMinutes(Instant cutoff) {
+        // KIS KRX completed bars 14:56–15:15 in the 2026-12-01 production snapshot.
+        long[] closes = {17220, 17210, 17190, 17190, 17170, 17160, 17140, 17120, 17130, 17100,
+            17030, 17080, 17070, 17080, 17080, 17075, 17100, 17090, 17130, 17140};
+        long[] volumes = {772, 3351, 569, 1308, 3434, 1985, 5411, 2733, 1728, 8065,
+            20673, 6378, 1365, 3115, 2903, 1301, 10950, 8151, 5277, 2987};
+        return IntStream.range(0, closes.length).mapToObj(i ->
+            new Minute(cutoff.minusSeconds((20L - i) * 60), closes[i], volumes[i])).toList();
     }
 
     private static List<Minute> bars(int rise, long finalVolume) {

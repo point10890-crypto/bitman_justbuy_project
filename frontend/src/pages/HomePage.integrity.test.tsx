@@ -146,6 +146,25 @@ it.each([
   expect(card.getByRole('button', { name: '기존 종가매매 성과 보기' })).toBeTruthy()
 })
 
+it('marks only relaxed closing candidates while their evidence is collapsed', () => {
+  const closing = precloseSection('CLOSING_PRECLOSE_LAST', true)
+  main.sections.closingBet = { ...closing, signals: [
+    { ...closing.signals[0], stockName: '기본 기준 종목', status: '마감 전 포착' },
+    { ...closing.signals[0], stockCode: '000660', stockName: '두 번째 종목', status: '마감 전 완화 후보', rank: 2 },
+  ] }
+  main.sections.shortTerm.signals[0].status = '마감 전 완화 후보'
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  const relaxed = within(card.getByRole('button', { name: /두 번째 종목/ }))
+  const strict = within(card.getByRole('button', { name: /기본 기준 종목/ }))
+  expect(relaxed.getByText('완화 기준')).toBeTruthy()
+  expect(card.getByRole('button', { name: /두 번째 종목/ }).getAttribute('aria-expanded')).toBe('false')
+  expect(strict.queryByText('완화 기준')).toBeNull()
+  expect(screen.getAllByText('완화 기준')).toHaveLength(1)
+  expect(card.getByText('별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.')).toBeTruthy()
+})
+
 it.each([
   ['CLOSING_PRECLOSE_EMPTY', '장마감 전 포착 0건', '확인한 범위에 장마감 전 조건을 충족한 종목이 없습니다.'],
   ['CLOSING_PRECLOSE_LAST_EMPTY', '장마감 전 마지막 포착 0건', '마지막 검색에서 조건을 충족한 종목이 없습니다.'],

@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261201-keyword-search-r34'
+const CACHE_NAME = 'bitman-v20261201-preclose-r35'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',

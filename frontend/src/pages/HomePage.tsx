@@ -110,6 +110,7 @@ function rowsFromCondition(section: ConditionSectionResponse | undefined, fallba
   return section.signals.slice(0, 3).map(signal => ({
     name: signal.stockName,
     signal,
+    relaxed: section.slug === 'closing-bet' && signal.status === '마감 전 완화 후보',
     code: signal.stockCode,
     a: signal.capturePrice || (preclose ? '-' : signal.currentPrice || '-'),
     b: (riskPrices ? signal.highPrice : signal.currentPrice) || '-',
@@ -560,6 +561,10 @@ export default function HomePage() {
 
           {section.preclose && <div className="condition-warning-strip">정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준</div>}
 
+          {section.rows.some(row => row.relaxed) && (
+            <div className="condition-warning-strip">별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.</div>
+          )}
+
           {section.rows.length > 0 && section.latestAnalysisMessage && (
             <div className="condition-warning-strip" role="status">{section.latestAnalysisMessage}</div>
           )}
@@ -583,6 +588,7 @@ export default function HomePage() {
                   <strong>{index + 1}</strong>
                   <span className="rank-name-copy">
                     <span>{locked ? maskValue(row.name) : row.name}</span>
+                    {row.relaxed && <small className="rank-relaxed-label">완화 기준</small>}
                     {row.captureTime && <em>포착 {row.captureTime}</em>}
                     <span className="rank-evidence-hint">검출 근거 {expandedEvidence === `${section.id}-${row.code || row.name}` ? '접기' : '펼치기'}</span>
                   </span>
