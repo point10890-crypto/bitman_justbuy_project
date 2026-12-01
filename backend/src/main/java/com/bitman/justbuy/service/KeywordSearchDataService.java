@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -311,7 +312,13 @@ public class KeywordSearchDataService {
     }
 
     public Map<String, Flow> flows(List<String> codes, int days) {
+        return flows(codes, days, null);
+    }
+
+    public Map<String, Flow> flows(List<String> codes, int days, LocalDate expectedEnd) {
         if (codes == null || days < 1 || days > 30 || Thread.currentThread().isInterrupted()) return Map.of();
+        LocalDate expectedStart = KisApiService.firstInvestorFlowDate(expectedEnd, days);
+        if (expectedEnd != null && (expectedStart == null || !KisApiService.isCompletedInvestorFlowDate(expectedEnd, clock.instant()))) return Map.of();
         List<String> selected = codes.stream().filter(code -> code != null && code.matches("[0-9]{6}"))
             .distinct().limit(20).toList();
         if (selected.isEmpty() || kis == null || !kis.isAvailable()) return Map.of();
@@ -321,11 +328,18 @@ public class KeywordSearchDataService {
             // The dedicated existing KIS read client has a 1s connect + 1s read bound.
             if (!withinBudget(deadline) || deadline - System.nanoTime() <= TimeUnit.SECONDS.toNanos(2)) break;
             KisApiService.InvestorFlowSnapshot flow;
-            try { flow = kis.fetchInvestorFlowSnapshot(code, days, deadline); }
+            try {
+                flow = expectedEnd == null ? kis.fetchInvestorFlowSnapshot(code, days, deadline)
+                    : kis.fetchInvestorFlowSnapshot(code, days, expectedEnd, deadline);
+            }
             catch (RuntimeException ignored) { continue; }
             if (!withinBudget(deadline)) break;
+            Instant now = clock.instant();
             if (flow == null || !code.equals(flow.code()) || flow.days() != days || flow.fetchedAt() == null
-                || flow.fromDate() == null || flow.toDate() == null || flow.fetchedAt().isAfter(clock.instant())) continue;
+                || flow.fromDate() == null || flow.toDate() == null || flow.fetchedAt().isAfter(now)) continue;
+            if (expectedEnd != null && (!expectedEnd.toString().equals(flow.toDate())
+                || !expectedStart.toString().equals(flow.fromDate())
+                || Duration.between(flow.fetchedAt(), now).compareTo(KisApiService.BOUNDED_INVESTOR_FLOW_AGE) > 0)) continue;
             result.put(code, new Flow(code, flow.foreignNet(), flow.institutionNet(), flow.days(),
                 flow.fromDate(), flow.toDate(), flow.fetchedAt()));
         }

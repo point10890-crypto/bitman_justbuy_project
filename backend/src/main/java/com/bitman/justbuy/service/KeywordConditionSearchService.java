@@ -1,11 +1,14 @@
 package com.bitman.justbuy.service;
 
 import com.bitman.justbuy.dto.KeywordSearchResponse;
+import com.bitman.justbuy.util.KoreanMarketCalendar;
+import com.bitman.justbuy.util.StockUniverseFilters;
 import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import com.bitman.justbuy.service.KeywordSearchQueryParser.Filter;
 import com.bitman.justbuy.service.KeywordSearchQueryParser.Spec;
 import com.bitman.justbuy.service.KeywordSearchDataService.Quote;
@@ -18,6 +21,7 @@ public class KeywordConditionSearchService {
     private final KeywordSearchQueryParser parser;
     private final KeywordSearchDataService data;
     private KisResearchEvidenceService researchEvidence;
+    private KisKeywordScreeningService patternSearch;
     private final Semaphore slots = new Semaphore(4);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private final Clock clock;
@@ -26,7 +30,9 @@ public class KeywordConditionSearchService {
         int priceEligibleCount,int missingRank,int crossLimit,boolean secondaryEnabled,int secondaryPending,
         boolean flowLimited,boolean researchLimited,Map<String,KisResearchEvidenceService.CandidateEvidence> research,
         Map<String,Quote> kisCrossQuotes,Map<String,Object> secondary,Map<String,Flow> primaryFlows,
-        List<String> warnings,List<ProviderStatus> providers,LocalDate investorDate,Instant validationAsOf) {}
+        List<String> warnings,List<ProviderStatus> providers,LocalDate investorDate,Instant validationAsOf,
+        Set<String> patterns,Map<String,Map<String,KisKeywordScreeningService.Measurement>> patternEvidence,
+        boolean patternLimited,boolean kisOnlyFlow) {}
     private record PendingSearch(UUID owner,Prepared input,Instant expiresAt,Map<String,Flow> confirmedFlows) {}
     @org.springframework.beans.factory.annotation.Autowired
     public KeywordConditionSearchService(KeywordSearchQueryParser parser, KeywordSearchDataService data) {
@@ -37,14 +43,21 @@ public class KeywordConditionSearchService {
     }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public void configureResearchEvidence(KisResearchEvidenceService research) { this.researchEvidence=research; }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configurePatternSearch(KisKeywordScreeningService patterns) { this.patternSearch=patterns; }
     public KeywordSearchResponse search(String query) {
         return search(query,null);
     }
     public KeywordSearchResponse search(String query,UUID owner) {
         Spec spec = parser.parse(query);
+        boolean kisRules=spec.filters().stream().anyMatch(f->KeywordSearchQueryParser.isDailyPattern(f.field()))
+            || patternSearch!=null && dualFlow(spec);
+        return withVerificationMode(runSearch(query,owner,spec),kisRules);
+    }
+    private KeywordSearchResponse runSearch(String query,UUID owner,Spec spec) {
         if (!spec.unsupportedTerms().isEmpty()) return response(query,"UNSUPPORTED",spec,
             new Scope("지원 조건을 확인한 후 조회합니다",0,0,0,false),null,"NOT_QUERIED",
-            List.of("미지원 조건은 생략하지 않습니다. 가격·등락률·거래량·거래대금·순매수 조건으로 조회해 주세요."),List.of());
+            List.of("가격·등락률·거래량·거래대금·순매수 또는 지원되는 일봉 패턴을 입력해 주세요."),List.of());
         if (!slots.tryAcquire()) return response(query,"UNAVAILABLE",spec,new Scope("조회 대기",0,0,0,false),
             null,"UNAVAILABLE",List.of("다른 검색이 진행 중입니다. 잠시 후 다시 조회해 주세요."),List.of());
         try { return select(query,spec,owner); }
@@ -78,14 +91,39 @@ public class KeywordConditionSearchService {
     }
 
     private KeywordSearchResponse select(String query, Spec spec,UUID owner) {
-        LocalDate investorDate=com.bitman.justbuy.util.KoreanMarketCalendar.previousTradingDay(LocalDate.now(clock.withZone(KST)));
-        List<String> requestedParts=requestedParts(spec);
+        Instant started=clock.instant();
+        long kisDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(65);
+        ZonedDateTime local=started.atZone(KST);
+        Set<String> fields=new LinkedHashSet<>(spec.filters().stream().map(Filter::field).toList());
+        Set<String> patterns=new LinkedHashSet<>(fields.stream().filter(KeywordSearchQueryParser::isDailyPattern).toList());
+        boolean kisOnlyFlow=patternSearch!=null && dualFlow(spec);
+        boolean requireKoreanEquity=!patterns.isEmpty() || kisOnlyFlow;
+        LocalDate investorDate=KoreanMarketCalendar.previousTradingDay(local.toLocalDate());
+        LocalDate flowEnd=kisOnlyFlow?KisApiService.latestCompletedInvestorFlowDate(started):investorDate;
+        if(kisOnlyFlow && spec.todayOnly() && !local.toLocalDate().equals(flowEnd)) return response(query,"UNAVAILABLE",spec,
+            new Scope("KIS KRX 확정 일별 수급",0,0,0,false),null,"UNAVAILABLE",
+            List.of("당일 외국인·기관 확정 수급은 거래일 16시 이후 확인합니다."),List.of());
+        List<String> requestedParts=requestedParts(spec).stream().filter(part->!kisOnlyFlow || !"investorDaily".equals(part)).toList();
         Snapshot snapshot;
+        List<String> seedCodes=List.of();
         if (spec.stockCode()!=null && !spec.stockCode().isBlank()) {
             Quote q=data.lookup(spec.stockCode());
             snapshot=new Snapshot(q==null ? "UNAVAILABLE":"COMPLETE",q==null ? List.of():List.of(q),
                 q==null ? null:q.fetchedAt(),"종목코드 직접 조회",q==null ? List.of("해당 코드의 실제 시세를 확인하지 못했습니다."):List.of());
-        } else snapshot=data.snapshot();
+        } else {
+            snapshot=data.snapshot();
+            if(patternSearch!=null && requireKoreanEquity) {
+                KisKeywordScreeningService.SeedBatch seeds;
+                try { seeds=patternSearch.preferredCodes(fields,clock.instant()); }
+                catch(RuntimeException ignored) {
+                    seeds=new KisKeywordScreeningService.SeedBatch(List.of(),List.of(),List.of("KIS 순위 후보 일부를 확인하지 못했습니다."));
+                }
+                if(seeds!=null) {
+                    seedCodes=seeds.codes();
+                    snapshot=mergePatternSeeds(snapshot,seeds);
+                }
+            }
+        }
         if (snapshot==null || !Set.of("COMPLETE","PARTIAL").contains(snapshot.status())) return response(query,"UNAVAILABLE",spec,
             new Scope(snapshot==null ? "실데이터 조회":snapshot.scope(),0,0,0,false),snapshot==null ? null:snapshot.fetchedAt(),
             "UNAVAILABLE",snapshot==null ? List.of("시세 조회 실패"):snapshot.warnings(),List.of());
@@ -94,6 +132,7 @@ public class KeywordConditionSearchService {
         var distinct=new LinkedHashMap<String,Quote>();
         for (Quote q:raw) {
             if (!validQuote(q)) { warnings.add("코드·가격·출처·조회 시각을 검증하지 못한 시세는 제외했습니다."); continue; }
+            if(requireKoreanEquity && !StockUniverseFilters.isKoreanSpotEquity(q.name(),q.code())) continue;
             if (spec.stockCode()!=null && !spec.stockCode().isBlank() && !spec.stockCode().equals(q.code())) continue;
             if (q.observedAt()==null) warnings.add("거래 시각 미확인 시세가 있습니다. 조회 시각을 거래 시각으로 대신 표시하지 않습니다.");
             else if (Duration.between(q.observedAt(),q.fetchedAt()).compareTo(Duration.ofDays(7))>0)
@@ -106,12 +145,13 @@ public class KeywordConditionSearchService {
             if (spec.market()!=null && !spec.market().isBlank() && !spec.market().equalsIgnoreCase(q.market())) continue;
             if (spec.nameContains()!=null && !spec.nameContains().isBlank()
                 && !normalize(q.name()).contains(normalize(spec.nameContains()))) continue;
-            if (spec.todayOnly() && (q.observedAt()==null || !q.observedAt().atZone(KST).toLocalDate().equals(LocalDate.now(KST)))) {
+            boolean todayFlowOnly=kisOnlyFlow && !spec.rankingExplicit() && spec.filters().stream().allMatch(f->isFlow(f.field()));
+            if (spec.todayOnly() && !todayFlowOnly && (q.observedAt()==null || !q.observedAt().atZone(KST).toLocalDate().equals(local.toLocalDate()))) {
                 warnings.add("오늘 조건은 오늘의 실제 관측만 사용합니다. 이전 거래일 시세는 제외했습니다."); continue;
             }
             boolean matches=true;
             for (Filter f:spec.filters()) {
-                if (isFlow(f.field()) || isResearch(f.field())) continue;
+                if (isFlow(f.field()) || isResearch(f.field()) || KeywordSearchQueryParser.isDailyPattern(f.field())) continue;
                 BigDecimal v=metric(q,f.field());
                 if (v==null) { warnings.add(f.label()+"에 필요한 실측값 미확인 종목은 제외했습니다."); matches=false; }
                 else if (!compare(v,f)) matches=false;
@@ -124,14 +164,20 @@ public class KeywordConditionSearchService {
             if (matches) eligible.add(q);
         }
         eligible.sort(order(spec));
+        if(!spec.rankingExplicit() && !seedCodes.isEmpty()) eligible=new ArrayList<>(interleaveCandidates(eligible,seedCodes));
         int priceEligibleCount=eligible.size();
         var providers=new ArrayList<ProviderStatus>();
-        distinct.values().stream().map(Quote::source).distinct().forEach(source->providers.add(new ProviderStatus(source,
-            environment(source),snapshot.status(),snapshot.fetchedAt(),snapshot.scope())));
+        var checkedBySource=new LinkedHashMap<String,Instant>();
+        for(Quote quote:distinct.values()) checkedBySource.merge(quote.source(),quote.fetchedAt(),(first,second)->first.isAfter(second)?first:second);
+        for(var source:checkedBySource.entrySet()) providers.add(new ProviderStatus(source.getKey(),
+            environment(source.getKey()),snapshot.status(),source.getValue(),snapshot.scope()));
         Map<String,Object> secondary=Map.of();
         Map<String,Quote> kisCrossQuotes=Map.of();
         Map<String,Object> readiness=data.kiwoomReadiness();
-        boolean secondaryEnabled=readiness!=null && Boolean.TRUE.equals(readiness.get("enabled"));
+        boolean kisPatternOnly=(!patterns.isEmpty() || kisOnlyFlow)
+            && fields.stream().noneMatch(KeywordConditionSearchService::isResearch)
+            && (kisOnlyFlow || fields.stream().noneMatch(KeywordConditionSearchService::isFlow));
+        boolean secondaryEnabled=!kisPatternOnly && readiness!=null && Boolean.TRUE.equals(readiness.get("enabled"));
         int crossLimit=readiness==null?20:positiveLimit(readiness.get("candidateLimit"));
         List<String> crossCodes=eligible.stream().limit(crossLimit).map(Quote::code).toList();
         int secondaryPending=0;
@@ -189,9 +235,9 @@ public class KeywordConditionSearchService {
         boolean researchLimited=needsResearch && eligible.size()>researchLimit;
         Map<String,KisResearchEvidenceService.CandidateEvidence> research=new LinkedHashMap<>();
         if(needsResearch && !eligible.isEmpty()) {
-            if(researchLimited) warnings.add("기술·PER/PBR 조건은 시세 조건을 통과한 정렬 상위 "+researchLimit+"종목까지만 검증합니다. KIS 최대 5종목, 키움 최대 "+crossLimit+"종목이며 전체 시장 기술 검색이 아닙니다.");
+            if(researchLimited) warnings.add("기술·PER/PBR 조건은 시세 조건을 통과한 후보 중 최대 "+researchLimit+"종목까지 검증합니다. KIS 최대 5종목, 키움 최대 "+crossLimit+"종목입니다.");
             eligible=new ArrayList<>(eligible.subList(0,Math.min(researchLimit,eligible.size())));
-            if(researchEvidence!=null) try {
+            if(researchEvidence!=null && (!requireKoreanEquity || hasBudget(kisDeadline,12))) try {
                 var batch=researchEvidence.fetchEvidence(eligible.stream().limit(5).map(Quote::code).toList());
                 if(batch!=null && batch.candidates()!=null) for(var candidate:batch.candidates()) {
                     if(candidate!=null && eligible.stream().anyMatch(q -> q.code().equals(candidate.stockCode()))) research.putIfAbsent(candidate.stockCode(),candidate);
@@ -202,20 +248,56 @@ public class KeywordConditionSearchService {
         boolean flowLimited=needsFlow && eligible.size()>20;
         Map<String,Flow> flows=Map.of();
         if (needsFlow && !eligible.isEmpty()) {
-            if (flowLimited) warnings.add("수급은 시세 조건을 통과한 정렬 상위 20종목까지만 확인합니다. 전체 시장 수급 검색이 아닙니다.");
+            if (flowLimited) warnings.add("수급은 시세 조건을 통과한 후보 중 최대 20종목까지 확인합니다.");
             var codes=eligible.stream().limit(20).map(Quote::code).toList();
-            try { var observed=data.flows(codes,spec.flowDays()); if(observed!=null) flows=observed; }
+            try {
+                if(!requireKoreanEquity || hasBudget(kisDeadline,patterns.isEmpty()?20:35)) {
+                    var observed=kisOnlyFlow ? data.flows(codes,spec.flowDays(),flowEnd):data.flows(codes,spec.flowDays());
+                    if(observed!=null) flows=observed;
+                } else warnings.add("검색 시간 한도로 일부 수급 조회를 완료하지 못했습니다.");
+            }
             catch (RuntimeException failure) { warnings.add("KIS 수급 조회 미확인: 순매수 값을 추정하지 않았습니다."); }
         }
         if(needsFlow)eligible=new ArrayList<>(eligible.stream().limit(20).toList());
+        Map<String,Map<String,KisKeywordScreeningService.Measurement>> patternEvidence=Map.of();
+        boolean patternLimited=false;
+        if(!patterns.isEmpty() && !eligible.isEmpty()) {
+            var batch=patternSearch==null ? null:hasBudget(kisDeadline,15)
+                ? patternSearch.measure(eligible.stream().map(Quote::code).toList(),patterns,started)
+                : new KisKeywordScreeningService.Batch(Map.of(),0,true);
+            if(batch!=null) {
+                patternEvidence=batch.byCode();
+                patternLimited=batch.truncated();
+                if(patternLimited) warnings.add("조회 제한으로 일부 후보의 KIS 일봉을 검증했습니다.");
+                eligible=new ArrayList<>(eligible.subList(0,Math.min(batch.examinedCount(),eligible.size())));
+            }
+            int requested=eligible.size();
+            int available=(int)patternEvidence.values().stream().filter(values->values.keySet().containsAll(patterns)).count();
+            Instant fetched=patternEvidence.values().stream().flatMap(values->values.values().stream())
+                .map(KisKeywordScreeningService.Measurement::fetchedAt).max(Instant::compareTo).orElse(null);
+            providers.add(new ProviderStatus(KisKeywordScreeningService.SOURCE,"REAL",
+                available==0?"UNAVAILABLE":available==requested&&!patternLimited?"AVAILABLE":"PARTIAL",fetched,
+                "KIS 일봉 조건 판정 " + available + "/" + requested + "종목",requested,available,0));
+        }
+        eligible.sort(order(spec));
         var verifiedPrimary=new LinkedHashMap<String,Flow>();
-        for(Quote quote:eligible)if(validFlow(flows.get(quote.code()),quote.code(),spec))verifiedPrimary.put(quote.code(),flows.get(quote.code()));
+        for(Quote quote:eligible) {
+            Flow flow=flows.get(quote.code());
+            if(validFlow(flow,quote.code(),spec) && (!kisOnlyFlow || flowEnd.toString().equals(flow.toDate()))) verifiedPrimary.put(quote.code(),flow);
+        }
+        if(kisOnlyFlow && !eligible.isEmpty()) {
+            int available=verifiedPrimary.size();
+            Instant fetched=verifiedPrimary.values().stream().map(Flow::fetchedAt).max(Instant::compareTo).orElse(null);
+            providers.add(new ProviderStatus("KIS KRX 확정 일별 수급","REAL",
+                available==0?"UNAVAILABLE":available==eligible.size()?"AVAILABLE":"PARTIAL",fetched,
+                flowEnd + "까지 최근 " + spec.flowDays() + "거래일",eligible.size(),available,0));
+        }
         Prepared input=new Prepared(query,spec,new Snapshot(snapshot.status(),List.of(),snapshot.fetchedAt(),snapshot.scope(),snapshot.warnings()),
             List.copyOf(eligible),distinct.size(),raw.isEmpty(),priceEligibleCount,missingRank,crossLimit,secondaryEnabled,secondaryPending,
             flowLimited,researchLimited,Map.copyOf(research),Map.copyOf(kisCrossQuotes),secondary,Map.copyOf(verifiedPrimary),List.copyOf(warnings),List.copyOf(providers),
-            investorDate,clock.instant());
-        Map<String,Object> latest=needsFlow?currentInvestors(input):secondary;
-        Map<String,Flow> confirmed=needsFlow?confirmedFlows(input,latest,confirmedFlows(input,secondary,input.primaryFlows())):Map.of();
+            investorDate,clock.instant(),patterns,patternEvidence,patternLimited,kisOnlyFlow);
+        Map<String,Object> latest=needsFlow&&!kisOnlyFlow?currentInvestors(input):secondary;
+        Map<String,Flow> confirmed=kisOnlyFlow?input.primaryFlows():needsFlow?confirmedFlows(input,latest,confirmedFlows(input,secondary,input.primaryFlows())):Map.of();
         KeywordSearchResponse result=evaluate(input,latest,confirmed);
         if(owner==null||result.flowCoverage()==null||result.flowCoverage().pendingCount()==0)return result;
         UUID id=UUID.randomUUID();Instant expires=clock.instant().plusSeconds(120);
@@ -225,6 +307,45 @@ public class KeywordConditionSearchService {
             pendingSearches.put(id,new PendingSearch(owner,input,expires,confirmed));
         }
         return withProgress(result,new Progress(id.toString(),expires,10000));
+    }
+
+    private static Snapshot mergePatternSeeds(Snapshot original,KisKeywordScreeningService.SeedBatch seeds) {
+        if(seeds.codes().isEmpty() && seeds.sourceNotes().isEmpty()) return original;
+        var warnings=new LinkedHashSet<String>();
+        var quotes=new LinkedHashMap<String,Quote>();
+        Instant fetched=null;
+        if(original!=null) {
+            original.quotes().stream().filter(KeywordConditionSearchService::validQuote).forEach(quote->quotes.putIfAbsent(quote.code(),quote));
+            warnings.addAll(original.warnings());
+            fetched=original.fetchedAt();
+        }
+        for(Quote quote:seeds.quotes()) if(validQuote(quote)) {
+            quotes.putIfAbsent(quote.code(),quote);
+            if(fetched==null || quote.fetchedAt().isAfter(fetched)) fetched=quote.fetchedAt();
+        }
+        warnings.addAll(seeds.sourceNotes());
+        String scope="KIS 순위 우선 후보와 기본 시세 후보 합산 · 전체 시장 검색 아님";
+        if(original!=null) scope+=" · "+original.scope();
+        boolean partial=!warnings.isEmpty() || original!=null && !"COMPLETE".equals(original.status());
+        return new Snapshot(quotes.isEmpty()?"UNAVAILABLE":partial?"PARTIAL":"COMPLETE",
+            List.copyOf(quotes.values()),fetched,scope,List.copyOf(warnings));
+    }
+
+    private static boolean hasBudget(long deadline,int seconds) {
+        return deadline-System.nanoTime()>TimeUnit.SECONDS.toNanos(seconds);
+    }
+
+    private static List<Quote> interleaveCandidates(List<Quote> sorted,List<String> seedCodes) {
+        var byCode=new LinkedHashMap<String,Quote>();
+        for(Quote quote:sorted) byCode.put(quote.code(),quote);
+        var fromSeeds=seedCodes.stream().distinct().map(byCode::get).filter(Objects::nonNull).iterator();
+        var fromQuotes=sorted.iterator();
+        var chosen=new LinkedHashSet<Quote>();
+        while(fromSeeds.hasNext() || fromQuotes.hasNext()) {
+            if(fromSeeds.hasNext()) chosen.add(fromSeeds.next());
+            if(fromQuotes.hasNext()) chosen.add(fromQuotes.next());
+        }
+        return List.copyOf(chosen);
     }
     private Map<String,Object> currentInvestors(Prepared input) {
         Map<String,Object> cached;
@@ -243,7 +364,12 @@ public class KeywordConditionSearchService {
     }
     private static KeywordSearchResponse withProgress(KeywordSearchResponse result,Progress progress) {
         return new KeywordSearchResponse(result.query(),result.outcome(),result.appliedConditions(),result.unsupportedTerms(),result.scope(),
-            result.fetchedAt(),result.sourceStatus(),result.warnings(),result.matches(),result.providers(),result.flowCoverage(),progress);
+            result.fetchedAt(),result.sourceStatus(),result.warnings(),result.matches(),result.providers(),result.flowCoverage(),progress,result.verificationMode());
+    }
+    private static KeywordSearchResponse withVerificationMode(KeywordSearchResponse result,boolean kisRules) {
+        if(!kisRules) return result;
+        return new KeywordSearchResponse(result.query(),result.outcome(),result.appliedConditions(),result.unsupportedTerms(),result.scope(),
+            result.fetchedAt(),result.sourceStatus(),result.warnings(),result.matches(),result.providers(),result.flowCoverage(),result.progress(),"KIS_RULES");
     }
     private static Map<String,Flow> confirmedFlows(Prepared input,Map<String,Object> secondary,Map<String,Flow> prior) {
         var confirmed=new LinkedHashMap<String,Flow>();
@@ -270,10 +396,19 @@ public class KeywordConditionSearchService {
         int verifiedFlows=0;
         if(needsFlow) for(Quote q:eligible) if(flows.containsKey(q.code())) verifiedFlows++;
         int pendingFlows=0;
-        if(needsFlow && !spec.todayOnly() && spec.flowDays()<=5)for(Quote q:eligible)
+        if(needsFlow && !input.kisOnlyFlow() && !spec.todayOnly() && spec.flowDays()<=5)for(Quote q:eligible)
             if(!flows.containsKey(q.code()) && rawInvestorPending(secondary,q.code()))pendingFlows++;
         int verifiedResearch=0;
+        int verifiedPatterns=0;
         for (Quote q:eligible) {
+            var measured=input.patternEvidence().getOrDefault(q.code(),Map.of());
+            if(!measured.keySet().containsAll(input.patterns())) {
+                warnings.add("필수 KIS 일봉·기간이 확인되지 않은 종목은 판정을 보류했습니다.");
+                continue;
+            }
+            if(!input.patterns().isEmpty()) verifiedPatterns++;
+            if(spec.filters().stream().filter(f->input.patterns().contains(f.field()))
+                .anyMatch(f->!compare(measured.get(f.field()).value(),f))) continue;
             var researchCandidate=selectResearch(q.code(),research.get(q.code()),secondary,spec.filters(),input.validationAsOf());
             boolean researchKnown=true,researchMatches=true;
             for(Filter filter:spec.filters()) if(isResearch(filter.field())) {
@@ -294,6 +429,11 @@ public class KeywordConditionSearchService {
             for (Filter f:spec.filters()) {
                 if (isFlow(f.field())) evidence.add(new Evidence(f.label(),Long.toString("FOREIGN_NET".equals(f.field()) ? flow.foreignNet():flow.institutionNet()),
                     "주",flow.source(),flow.fromDate()+" ~ "+flow.toDate(),flow.environment(),flow.fetchedAt()));
+                else if(input.patterns().contains(f.field())) {
+                    var observation=measured.get(f.field());
+                    evidence.add(new Evidence(f.label(),observation.observedValue(),null,KisKeywordScreeningService.SOURCE,
+                        (observation.eventDate()==null?observation.asOf():observation.eventDate()).toString(),"REAL",observation.fetchedAt()));
+                }
                 else if(isResearch(f.field())) evidence.add(new Evidence(f.label(),researchMetric(researchCandidate,f.field(),input.validationAsOf()).stripTrailingZeros().toPlainString(),
                     Set.of("PER","PBR","VOLUME_RATIO20").contains(f.field())?"배":"충족",string(researchSource(researchCandidate,f.field()).get("source")),researchPeriod(researchCandidate,f.field()),
                     sourceEnvironment(researchSource(researchCandidate,f.field())),instant(researchSource(researchCandidate,f.field()).get("fetchedAt"))));
@@ -322,14 +462,17 @@ public class KeywordConditionSearchService {
         if (eligible.isEmpty() && input.missingRank()>0)outcome="UNAVAILABLE";
         if(needsFlow && !eligible.isEmpty() && verifiedFlows==0)outcome=pendingFlows>0?"PARTIAL":"UNAVAILABLE";
         if(needsResearch && !eligible.isEmpty() && verifiedResearch==0) outcome=secondaryPending>0?"PARTIAL":"UNAVAILABLE";
+        if(!input.patterns().isEmpty() && input.priceEligibleCount()>0 && verifiedPatterns==0) outcome="UNAVAILABLE";
         String scope=snapshot.scope()+(needsFlow ? " · 최근 "+spec.flowDays()+"개 실제 거래일 수급, 최대 20종목":"")
             +(needsResearch ? " · KIS 완료 일봉·PER/PBR 검증 최대 5종목":"")
+            +(!input.patterns().isEmpty()?" · KIS 완료 일봉 판정 "+verifiedPatterns+"/"+eligible.size()+"종목":"")
             +(secondaryEnabled?" · 키움 REST 동일 후보 교차 근거 최대 "+crossLimit+"종목":"");
         String sourceStatus="UNAVAILABLE".equals(outcome) ? "UNAVAILABLE":partial ? "PARTIAL":"COMPLETE";
-        return new KeywordSearchResponse(query,outcome,spec.appliedConditions(),spec.unsupportedTerms(),
-            new Scope(scope,input.distinctCount(),input.priceEligibleCount(),count,input.flowLimited() || input.researchLimited() || count>limit),
+        var result=new KeywordSearchResponse(query,outcome,spec.appliedConditions(),spec.unsupportedTerms(),
+            new Scope(scope,input.distinctCount(),input.priceEligibleCount(),count,input.flowLimited() || input.researchLimited() || input.patternLimited() || count>limit),
             snapshot.fetchedAt(),sourceStatus,List.copyOf(warnings),picks,input.providers(),
             needsFlow?new FlowCoverage(eligible.size(),verifiedFlows,pendingFlows,eligible.size()-verifiedFlows-pendingFlows):null,null);
+        return withVerificationMode(result,!input.patterns().isEmpty() || input.kisOnlyFlow());
     }
     private static boolean rawInvestorPending(Map<String,Object> secondary,String code) {
         Object candidate=secondaryCandidates(secondary).get(code);
@@ -366,6 +509,7 @@ public class KeywordConditionSearchService {
         } catch (RuntimeException e) { return false; }
     }
     private static boolean isFlow(String field) { return "FOREIGN_NET".equals(field) || "INSTITUTION_NET".equals(field); }
+    private static boolean dualFlow(Spec spec) { return spec.filters().stream().filter(f->isFlow(f.field())).count()==2; }
     private static boolean isResearch(String field) { return Set.of("PER","PBR","MA_ALIGNED","BREAKOUT20","VOLUME_RATIO20").contains(field); }
     private static Map<String,Object> researchSource(KisResearchEvidenceService.CandidateEvidence candidate,String field) {
         if(candidate==null) return Map.of();

@@ -1,16 +1,60 @@
 package com.bitman.justbuy.service;
 
+import com.bitman.justbuy.dto.KeywordSearchResponse;
 import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class KeywordConditionSearchServiceTest {
+    @Test void highSearchUsesKisSeedOutsideDefaultSnapshotAndShowsMeasuredEvidence() {
+        var patterns=mock(KisKeywordScreeningService.class);
+        service.configurePatternSearch(patterns);
+        snapshot(quote("005930","삼성전자","KOSPI","60000","4","20000000000"));
+        var seed=new KeywordSearchDataService.Quote("263860","지니언스","KOSDAQ",new BigDecimal("50200"),null,null,null,"KIS OpenAPI",time,time);
+        when(patterns.preferredCodes(eq(Set.of("HIGH_52W")),any())).thenReturn(
+            new KisKeywordScreeningService.SeedBatch(List.of(seed.code()),List.of(seed),List.of()));
+        LocalDate observed=com.bitman.justbuy.util.KoreanMarketCalendar.previousTradingDay(LocalDate.now(ZoneId.of("Asia/Seoul")));
+        var proof=new KisKeywordScreeningService.Measurement(BigDecimal.ONE,observed,observed,time,"50,200원 > 직전 52주 49,550원");
+        when(patterns.measure(eq(List.of("263860","005930")),eq(Set.of("HIGH_52W")),any())).thenReturn(
+            new KisKeywordScreeningService.Batch(Map.of("263860",Map.of("HIGH_52W",proof)),2,false));
+
+        var result=service.search("최근 52주 신고가 종목");
+        assertThat(result.verificationMode()).isEqualTo("KIS_RULES");
+        assertThat(result.outcome()).isEqualTo("PARTIAL");
+        assertThat(result.matches()).extracting(KeywordSearchResponse.Match::code).containsExactly("263860");
+        assertThat(result.matches().getFirst().evidence()).singleElement().satisfies(evidence->{
+            assertThat(evidence.observedValue()).contains("50,200원", "49,550원");
+            assertThat(evidence.observedAt()).isEqualTo(observed.toString());
+        });
+        assertThat(result.scope().label()).contains("1/2종목");
+    }
+
+    @Test void naturalDoubleBuyRequiresBothPositiveDatedKisFlows() {
+        var patterns=mock(KisKeywordScreeningService.class);
+        var afterClose=LocalDate.now(ZoneId.of("Asia/Seoul")).atTime(19,0).atZone(ZoneId.of("Asia/Seoul")).toInstant();
+        var datedService=new KeywordConditionSearchService(parser,data,Clock.fixed(afterClose,ZoneId.of("Asia/Seoul")));
+        datedService.configurePatternSearch(patterns);
+        snapshot(quote("005930","삼성전자","KOSPI","60000","4","20000000000"),quote("000660","SK하이닉스","KOSPI","40000","3","12000000000"));
+        LocalDate end=KisApiService.latestCompletedInvestorFlowDate(afterClose);
+        LocalDate from=com.bitman.justbuy.util.KoreanMarketCalendar.previousTradingDay(com.bitman.justbuy.util.KoreanMarketCalendar.previousTradingDay(end));
+        when(data.flows(anyList(),eq(3),eq(end))).thenReturn(Map.of(
+            "005930",new KeywordSearchDataService.Flow("005930",100,200,3,from.toString(),end.toString(),time),
+            "000660",new KeywordSearchDataService.Flow("000660",100,-50,3,from.toString(),end.toString(),time)));
+
+        var result=datedService.search("외국인 기관 쌍끌이 매수 종목");
+        assertThat(result.verificationMode()).isEqualTo("KIS_RULES");
+        assertThat(result.matches()).extracting(KeywordSearchResponse.Match::code).containsExactly("005930");
+        assertThat(result.flowCoverage().availableCount()).isEqualTo(2);
+        verify(data,never()).flows(anyList(),anyInt());
+    }
     @Test void verifiedResearchConditionsFilterActualQuoteCandidates() {
         var research=mock(KisResearchEvidenceService.class);
         service.configureResearchEvidence(research);

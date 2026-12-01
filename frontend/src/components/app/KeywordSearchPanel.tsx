@@ -130,6 +130,7 @@ function formatEvidenceObservation(value: string) {
   if (interval && isCalendarDate(interval[1]) && isCalendarDate(interval[2]) && interval[1] <= interval[2]) {
     return `관측 기간 ${interval[1]} ~ ${interval[2]}`
   }
+  if (isCalendarDate(value)) return `관측 거래일 ${value}`
   return `관측 ${formatKstTimestamp(value)}`
 }
 
@@ -158,16 +159,18 @@ function LiveMatchCard({ match, daily, dailyAsOf, conditionChecks }: {
           ))}
         </ul>
       )}
-      <ul className="keyword-match-evidence">
-        {match.evidence.map((evidence, index) => (
-          <li key={index}>
-            <strong>{evidence.condition}</strong>
-            <span>실측 {evidence.observedValue || '미확인'}{evidence.unit} · 출처 {observationSourceLabel(evidence.source, evidence.environment)}</span>
-            {evidence.observedAt && <span>{formatEvidenceObservation(evidence.observedAt)}</span>}
-            {evidence.fetchedAt && <span>근거 조회 시각 {formatKstTimestamp(evidence.fetchedAt)}</span>}
-          </li>
-        ))}
-      </ul>
+      {match.evidence.length > 0 && (
+        <ul className="keyword-match-evidence" aria-label={`${match.name} 조건 판정 근거`}>
+          {match.evidence.map((evidence, index) => (
+            <li key={index}>
+              <strong>{evidence.condition}</strong>
+              <span>실측 {evidence.observedValue ? `${evidence.observedValue}${evidence.unit ?? ''}` : '미확인'} · 출처 {observationSourceLabel(evidence.source, evidence.environment)}</span>
+              {evidence.observedAt && <span>{formatEvidenceObservation(evidence.observedAt)}</span>}
+              {evidence.fetchedAt && <span>근거 조회 시각 {formatKstTimestamp(evidence.fetchedAt)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       <DailyConditionEvidence checks={conditionChecks} />
       {daily && <DailyEvidence item={daily} asOf={dailyAsOf ?? null} />}
     </article>
@@ -247,6 +250,9 @@ function KeywordBody({ result: initialResult, upgrade }: { result: KeywordSearch
           : <p>적용한 조건이 없습니다.</p>}
         <p>검색 범위: {result.scope.label}</p>
         <p>시세 확인 {result.scope.examinedCount.toLocaleString('ko-KR')}개 · 시세 조건 통과 {result.scope.eligibleCount.toLocaleString('ko-KR')}개 · {matchCountLabel} {result.scope.matchedCount.toLocaleString('ko-KR')}개</p>
+        {showMatches && result.matches.length < result.scope.matchedCount && (
+          <p>{matchCountLabel} {result.scope.matchedCount.toLocaleString('ko-KR')}종목 중 {result.matches.length.toLocaleString('ko-KR')}종목 표시</p>
+        )}
         {result.scope.truncated && <p className="keyword-search-caution">검색 범위 제한</p>}
       </section>
       {(result.unsupportedTerms.length > 0 || result.warnings.length > 0) && (
@@ -312,12 +318,12 @@ function EngineBody({ up }: { up: Extract<SearchUpgrade, { mode: 'engine' }> }) 
         <h3>적용한 조건</h3>
         <p>조건 해석 · {translationSourceLabels.get(t.source) ?? '출처 미확인'}</p>
         <ul>
-          {t.conditions.map(c => <li key={`d-${c}`}>{c}</li>)}
+          {s.conditions.map((condition, index) => <li key={`d-${index}`}>{condition}</li>)}
           {(live?.appliedConditions ?? []).map(c => <li key={`r-${c}`}>{/^결과\s+최대\s+\d+\s*종목$/.test(c) ? `수급 조회 ${c}` : c}</li>)}
         </ul>
         {mixed && <p>최종 결합 결과 최대 {s.strategy.top_n}종목</p>}
         {t.assumptions.map(a => <p key={a}>{a}</p>)}
-        <p>일봉 조건: 분석 대상 {s.counts.universe.toLocaleString('ko-KR')}개 · 조건 통과 {s.counts.passing.toLocaleString('ko-KR')}개 · 위험 신호 제외 {s.counts.guard_excluded.toLocaleString('ko-KR')}개 · 시장 국면 {s.regime.label}</p>
+        <p>일봉 검색 범위 {s.counts.universe.toLocaleString('ko-KR')}종목 · 조건 통과 {s.counts.passing.toLocaleString('ko-KR')}종목 · 위험 신호 제외 {s.counts.guard_excluded.toLocaleString('ko-KR')}종목{!mixed && ` · 표시 ${shown.toLocaleString('ko-KR')}종목`} · 시장 국면 {s.regime.label}</p>
         {live && !realtime?.error && <p>수급 조건: {live.scope.label} · 조건 일치 {live.scope.matchedCount.toLocaleString('ko-KR')}개 → 두 조건 모두 일치 {combined?.length ?? 0}개</p>}
       </section>
       {notes.length > 0 && (
@@ -367,7 +373,7 @@ export function KeywordSearchPanel({ query, loading, error, result, onClose, onE
   }, [onClose])
 
   const engineLed = upgrade?.status === 'done' && upgrade.mode === 'engine' ? upgrade : null
-  const upgrading = upgrade?.status === 'working' && !loading
+  const upgrading = upgrade?.status === 'working' && !loading && result?.verificationMode !== 'KIS_RULES'
   const exactNameLookup = isExactNameLookup(result, query)
   const hasNameFallback = fellBackToNameSearch(result) && !exactNameLookup
   const nameFallbackOpen = hasNameFallback && openedNameLookup === result

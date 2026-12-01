@@ -5,7 +5,7 @@ import { failWithApiError } from './subscriptionGate'
 export interface KeywordSearchEvidence {
   condition: string
   observedValue: string
-  unit: string
+  unit: string | null
   source: string
   observedAt: string | null
   environment?: string | null
@@ -82,6 +82,7 @@ export interface KeywordSearchResponse {
   providers?: KeywordSearchProvider[]
   flowCoverage?: FlowCoverage | null
   progress?: KeywordSearchProgress | null
+  verificationMode?: 'KIS_RULES' | null
 }
 
 /** Only explicit, internally consistent flow counts may start automatic tracking. */

@@ -35,6 +35,54 @@ class KeywordSearchQueryParserTest {
 
     @ParameterizedTest
     @CsvSource(value = {
+        "급등 후 눌림목 반등 종목|PULLBACK_REBOUND",
+        "코스닥 급등후 눌림목에서 반등한 종목|PULLBACK_REBOUND",
+        "최근 52주 신고가 종목|HIGH_52W",
+        "코스피 52주 최고가 경신 종목|HIGH_52W"
+    }, delimiter = '|')
+    void pricePatternPhrasesAreFiltersAndNotCompanyNames(String query, String field) {
+        var spec = parser.parse(query);
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.filters()).extracting(KeywordSearchQueryParser.Filter::field).containsExactly(field);
+    }
+
+    @Test
+    void naturalDoubleBuyDoesNotLeaveBuyAsCompanyNameAndPreservesAdditionalFilters() {
+        var spec = parser.parse("코스피 외국인 기관 쌍끌이 매수 종목 거래대금 100억 이상");
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.market()).isEqualTo("KOSPI");
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.filters()).extracting(KeywordSearchQueryParser.Filter::field)
+            .containsExactly("TRADING_VALUE", "FOREIGN_NET", "INSTITUTION_NET");
+    }
+
+    @Test
+    void patternAndScopeConstraintsAreNotSilentlyIgnored() {
+        var spec = parser.parse("005930 52주 신고가, 거래대금 100억원 이상, 상승률 상위 5종목");
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.stockCode()).isEqualTo("005930");
+        assertThat(spec.filters()).extracting(KeywordSearchQueryParser.Filter::field).containsExactly("HIGH_52W", "TRADING_VALUE");
+        assertThat(spec.sortBy()).isEqualTo("CHANGE_PCT");
+        assertThat(spec.limit()).isEqualTo(5);
+        assertThat(parser.parse("52주 신고가 제외 종목").unsupportedTerms()).isNotEmpty();
+        assertThat(parser.parse("당일 52주 신고가 종목").unsupportedTerms()).isNotEmpty();
+        assertThat(parser.parse("급등 후 눌림목 종목").unsupportedTerms()).isNotEmpty();
+        assertThat(parser.parse("급등 후 눌림목 반등 005930 종목").stockCode()).isEqualTo("005930");
+        assertThat(parser.parse("급등 후 눌림목 반등 우량주 5개").unsupportedTerms()).isNotEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"외국인 기관 쌍끌이 매수 종목 5개", "급등 후 눌림목 반등 종목 5개", "최근 52주 신고가 종목 5개"})
+    void acceptsPlainResultCountsForTheKisPatterns(String query) {
+        var spec=parser.parse(query);
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.limit()).isEqualTo(5);
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
         "현재가 10,000원 이하|PRICE|LTE|10000",
         "주가 1.5만원 미만|PRICE|LT|15000",
         "가격 1000원 이상|PRICE|GTE|1000",

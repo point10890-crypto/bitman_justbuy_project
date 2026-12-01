@@ -9,10 +9,13 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.RestTemplate;
 
-import java.time.Instant;
+import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -36,6 +39,7 @@ class KisInvestorFlowIntegrityTest {
     @BeforeEach void setup() {
         http = mock(RestTemplate.class);
         service = new KisApiService(new KisProperties("fixture-key", "fixture-secret"), http, mapper);
+        service.configureExtendedClient(http);
         when(http.exchange(contains("/oauth2/tokenP"), eq(HttpMethod.POST), any(), eq(String.class)))
             .thenReturn(ResponseEntity.ok("{\"access_token\":\"fixture-token\",\"expires_in\":86400}"));
     }
@@ -102,6 +106,70 @@ class KisInvestorFlowIntegrityTest {
         assertThat(mapper.valueToTree(service.fetchInvestorFlowSnapshot("005930", 2)).path("fetchedAt"))
             .isEqualTo(tree.path("fetchedAt"));
         verify(http, times(1)).exchange(contains("/inquire-investor"), eq(HttpMethod.GET), any(), eq(String.class));
+    }
+
+    @Test void exactFlowIgnoresNewerIncompleteSessionAndRequiresConsecutiveSignedRows() {
+        response("\"rt_cd\":\"0\",", row(tradeDay, "", "", "") + ","
+            + row(previous, "+40", "-5", "-35") + "," + row(third, "-10", "+25", "-15"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+
+        var flow = service.fetchInvestorFlowSnapshot("005930", 2, previous, deadline);
+
+        assertThat(flow).isNotNull();
+        assertThat(flow.fromDate()).isEqualTo(third.toString());
+        assertThat(flow.toDate()).isEqualTo(previous.toString());
+        assertThat(flow.foreignNet()).isEqualTo(30);
+        assertThat(flow.institutionNet()).isEqualTo(20);
+        assertThat(flow.doubleBuy()).isTrue();
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 2)).isNull();
+    }
+
+    @Test void exactFlowCannotReplaceMissingTradingDateWithOlderObservation() {
+        LocalDate fourth = KoreanMarketCalendar.previousTradingDay(third);
+        response("\"rt_cd\":\"0\",", row(tradeDay, "100", "200", "-300") + ","
+            + row(previous, "200", "100", "-300") + "," + row(fourth, "900", "900", "-1800"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 2, previous, deadline)).isNull();
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 1, third, deadline)).isNull();
+    }
+
+    @Test void differentEndDatesAndLegacyReadsCannotShareTheirCachedResult() {
+        response("\"rt_cd\":\"0\",", row(tradeDay, "300", "600", "-900") + ","
+            + row(previous, "20", "30", "-50") + "," + row(third, "10", "20", "-30"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 1).foreignNet()).isEqualTo(300);
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 1, previous, deadline).foreignNet()).isEqualTo(20);
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 1, third, deadline).foreignNet()).isEqualTo(10);
+        assertThat(service.fetchInvestorFlowSnapshot("005930", 1, previous, deadline).foreignNet()).isEqualTo(20);
+        verify(http, times(3)).exchange(contains("/inquire-investor"), eq(HttpMethod.GET), any(), eq(String.class));
+    }
+
+    @Test void completedInvestorDateUsesKoreaTimeAndMarketCalendar() {
+        assertThat(KisApiService.latestCompletedInvestorFlowDate(Instant.parse("2026-10-12T06:59:59Z")))
+            .isEqualTo("2026-10-08");
+        assertThat(KisApiService.latestCompletedInvestorFlowDate(Instant.parse("2026-10-12T07:00:00Z")))
+            .isEqualTo("2026-10-12");
+        assertThat(KisApiService.latestCompletedInvestorFlowDate(Instant.parse("2026-10-10T08:00:00Z")))
+            .isEqualTo("2026-10-08");
+    }
+
+    @Test void keywordDataAcceptsOnlyFreshRequestedCompletedWindowFromKis() {
+        Instant now = Instant.parse("2026-10-12T07:00:00Z");
+        LocalDate expectedEnd = LocalDate.parse("2026-10-12");
+        var kis = mock(KisApiService.class);
+        var data = new KeywordSearchDataService(http, mapper, kis, Clock.fixed(now, ZoneId.of("UTC")));
+        when(kis.isAvailable()).thenReturn(true);
+        when(kis.fetchInvestorFlowSnapshot(eq("005930"), eq(2), eq(expectedEnd), anyLong()))
+            .thenReturn(new KisApiService.InvestorFlowSnapshot("005930", 100, 200, -300, 2, "", "2026-10-08", "2026-10-12", now));
+        when(kis.fetchInvestorFlowSnapshot(eq("000660"), eq(2), eq(expectedEnd), anyLong()))
+            .thenReturn(new KisApiService.InvestorFlowSnapshot("000660", 100, 200, -300, 2, "", "2026-10-08", "2026-10-12", now.minusSeconds(181)));
+        when(kis.fetchInvestorFlowSnapshot(eq("035420"), eq(2), eq(expectedEnd), anyLong()))
+            .thenReturn(new KisApiService.InvestorFlowSnapshot("035420", 100, 200, -300, 2, "", "2026-10-07", "2026-10-12", now));
+
+        assertThat(data.flows(List.of("005930", "000660", "035420"), 2, expectedEnd)).containsOnlyKeys("005930");
+        verify(kis, never()).fetchInvestorFlowSnapshot(anyString(), anyInt(), anyLong());
     }
 
     @Test void sumOverflowFailsClosed() {

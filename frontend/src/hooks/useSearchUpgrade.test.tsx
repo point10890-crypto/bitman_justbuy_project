@@ -96,6 +96,19 @@ it('runs supported daily conditions when the name fallback found no listed name'
   expect(requestPaths(fetchMock)).toContain('/api/engine/screen')
 })
 
+it.each(['PARTIAL', 'UNAVAILABLE'] as const)('keeps %s KIS evidence independent of the daily engine', async outcome => {
+  const query = '최근 52주 신고가 종목'
+  const keyword = response(outcome === 'PARTIAL' ? ['000003'] : [], {
+    query, outcome, verificationMode: 'KIS_RULES', appliedConditions: ['최근 5거래일 52주 신고가'],
+  })
+  const fetchMock = routes(complete(), () => complete())
+  vi.stubGlobal('fetch', fetchMock)
+  const { result } = renderHook(() => useSearchUpgrade(query, { result: keyword, loading: false, error: null }))
+  await tick()
+  expect(result.current).toMatchObject({ status: 'done', mode: 'keyword', translation: null, backtest: null })
+  expect(requestPaths(fetchMock).filter(url => url.includes('/api/engine/'))).toEqual([])
+})
+
 it.each(['engine', 'keyword'] as const)('shows %s results while historical analysis is pending and enriches them later', async mode => {
   const base = routes(complete(), () => complete())
   let finish!: (value: Response) => void

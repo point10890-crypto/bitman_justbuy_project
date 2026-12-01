@@ -19,6 +19,7 @@ import java.text.NumberFormat;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -1095,27 +1096,65 @@ public class KisApiService {
     }
 
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days) {
-        return fetchInvestorFlowSnapshot(stockCode, days, restTemplate, Long.MAX_VALUE);
+        return fetchInvestorFlowSnapshot(stockCode, days, null, restTemplate, Long.MAX_VALUE);
     }
 
     /** Existing investor endpoint through the short client, without enabling extended evidence. */
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, long deadlineNanos) {
-        return fetchInvestorFlowSnapshot(stockCode, days, extendedRestTemplate, deadlineNanos);
+        return fetchInvestorFlowSnapshot(stockCode, days, null, extendedRestTemplate, deadlineNanos);
     }
 
-    private InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, RestTemplate client, long deadline) {
+    /** The exact completed session window shares the short client's existing time budget. */
+    public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, LocalDate expectedEnd, long deadlineNanos) {
+        return fetchInvestorFlowSnapshot(stockCode, days, expectedEnd, extendedRestTemplate, deadlineNanos);
+    }
+
+    static final Duration BOUNDED_INVESTOR_FLOW_AGE = Duration.ofSeconds(180);
+    private static final LocalTime INVESTOR_FLOW_COMPLETION_KST = LocalTime.of(16, 0);
+
+    static LocalDate latestCompletedInvestorFlowDate(Instant asOf) {
+        var local = asOf.atZone(KST);
+        LocalDate today = local.toLocalDate();
+        return KoreanMarketCalendar.isTradingDay(today) && !local.toLocalTime().isBefore(INVESTOR_FLOW_COMPLETION_KST)
+            ? today : KoreanMarketCalendar.previousTradingDay(today);
+    }
+
+    static LocalDate firstInvestorFlowDate(LocalDate end, int days) {
+        if (end == null || !KoreanMarketCalendar.isTradingDay(end)) return null;
+        LocalDate start = end;
+        for (int offset = 1; offset < days && start != null; offset++) {
+            start = KoreanMarketCalendar.previousTradingDay(start);
+        }
+        return start;
+    }
+
+    static boolean isCompletedInvestorFlowDate(LocalDate date, Instant asOf) {
+        LocalDate latestCompleted = latestCompletedInvestorFlowDate(asOf);
+        return latestCompleted != null && !date.isAfter(latestCompleted);
+    }
+
+    private InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, LocalDate expectedEnd,
+                                                            RestTemplate client, long deadline) {
         if (!isAvailable() || stockCode == null || !stockCode.matches("[0-9]{6}") || days < 1 || days > 30
             || Thread.currentThread().isInterrupted() || KisRestThrottle.remaining(deadline) <= 0) return null;
 
-        String cacheKey = "kis_investor_structured_" + stockCode + "_" + days;
+        Instant requestedAt = Instant.now();
+        LocalDate expectedStart = firstInvestorFlowDate(expectedEnd, days);
+        if (expectedEnd != null && (expectedStart == null || !isCompletedInvestorFlowDate(expectedEnd, requestedAt))) return null;
+
+        String cacheKey = "kis_investor_structured_" + stockCode + "_" + days
+            + (expectedEnd == null ? "" : "_" + expectedEnd);
         CachedEntry cached = cache.get(cacheKey);
         if (cached != null && cached.isValid()) {
             try {
                 InvestorFlowSnapshot stored = objectMapper.readValue(cached.data(), InvestorFlowSnapshot.class);
                 if (stockCode.equals(stored.code()) && stored.days() == days && stored.fetchedAt() != null
                     && stored.fromDate() != null && stored.toDate() != null
-                    && !stored.fetchedAt().isAfter(Instant.now())
-                    && (deadline == Long.MAX_VALUE || Duration.between(stored.fetchedAt(), Instant.now()).compareTo(Duration.ofSeconds(180)) <= 0)) return stored;
+                    && !stored.fetchedAt().isAfter(requestedAt)
+                    && (expectedEnd == null || expectedEnd.toString().equals(stored.toDate())
+                        && expectedStart.toString().equals(stored.fromDate()))
+                    && (expectedEnd == null && deadline == Long.MAX_VALUE
+                        || Duration.between(stored.fetchedAt(), requestedAt).compareTo(BOUNDED_INVESTOR_FLOW_AGE) <= 0)) return stored;
             } catch (Exception ignored) {}
         }
 
@@ -1165,37 +1204,41 @@ public class KisApiService {
             if (!root.path("rt_cd").isTextual() || !"0".equals(root.path("rt_cd").asText())) return null;
             JsonNode outputArr = root.path("output");
             if (!outputArr.isArray() || outputArr.isEmpty() || outputArr.size() > 100) return null;
-            var datedRows = new TreeMap<LocalDate, long[]>();
+            var datedRows = new TreeMap<LocalDate, JsonNode>();
             LocalDate today = LocalDate.now(KST);
             for (JsonNode row : outputArr) {
                 JsonNode dateNode = row.path("stck_bsop_date");
                 if (!dateNode.isTextual() || !dateNode.asText().matches("[0-9]{8}")) return null;
                 LocalDate date = LocalDate.parse(dateNode.asText(), DateTimeFormatter.BASIC_ISO_DATE);
-                if (date.isAfter(today) || !KoreanMarketCalendar.isTradingDay(date) || datedRows.containsKey(date)) return null;
-                Long foreign = strictInvestorQuantity(row.path("frgn_ntby_qty"));
-                Long institution = strictInvestorQuantity(row.path("orgn_ntby_qty"));
-                Long individual = strictInvestorQuantity(row.path("prsn_ntby_qty"));
-                if (foreign == null || institution == null || individual == null) return null;
-                datedRows.put(date, new long[]{foreign, institution, individual});
+                if (date.isAfter(today) || !KoreanMarketCalendar.isTradingDay(date)
+                    || datedRows.putIfAbsent(date, row) != null) return null;
             }
-            if (datedRows.size() < days) return null;
+            // Only dates in the requested completed window can supply evidence. Valid newer dates may be provisional.
+            var eligibleRows = expectedEnd == null ? datedRows
+                : datedRows.headMap(expectedEnd, true).tailMap(expectedStart, true);
+            if (eligibleRows.size() < days) return null;
 
             long foreignTotal = 0;
             long institutionTotal = 0;
             long individualTotal = 0;
             int count = 0;
             LocalDate from = null;
-            LocalDate to = datedRows.lastKey();
-            for (var entry : datedRows.descendingMap().entrySet()) {
-                if (count >= days) break;
-                foreignTotal = Math.addExact(foreignTotal, entry.getValue()[0]);
-                institutionTotal = Math.addExact(institutionTotal, entry.getValue()[1]);
-                individualTotal = Math.addExact(individualTotal, entry.getValue()[2]);
+            LocalDate to = eligibleRows.lastKey();
+            for (var entry : eligibleRows.descendingMap().entrySet()) {
+                var row = entry.getValue();
+                Long foreign = strictInvestorQuantity(row.path("frgn_ntby_qty"));
+                Long institution = strictInvestorQuantity(row.path("orgn_ntby_qty"));
+                Long individual = strictInvestorQuantity(row.path("prsn_ntby_qty"));
+                if (foreign == null || institution == null || individual == null) return null;
+                if (count >= days) continue;
+                foreignTotal = Math.addExact(foreignTotal, foreign);
+                institutionTotal = Math.addExact(institutionTotal, institution);
+                individualTotal = Math.addExact(individualTotal, individual);
                 from = entry.getKey();
                 count++;
             }
 
-            if (count == 0) return null;
+            KisRestThrottle.check(deadline);
             String verdict;
             if (foreignTotal > 0 && institutionTotal > 0) verdict = "\uC30D\uB04C\uC774 \uB9E4\uC218";
             else if (foreignTotal > 0) verdict = "\uC678\uAD6D\uC778 \uB9E4\uC218 \uC6B0\uC704";

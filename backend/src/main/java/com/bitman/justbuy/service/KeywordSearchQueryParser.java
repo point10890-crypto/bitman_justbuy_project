@@ -21,14 +21,18 @@ public class KeywordSearchQueryParser {
             + NUMBER + ")\\s*(만원|억원|원|만주|억주|주|%|만|억)\\s*(이상|이하|초과|미만|같음)(?![가-힣A-Za-z0-9])");
     private static final Pattern MARKET = Pattern.compile("코스피|코스닥|(?<![A-Za-z])KOSPI(?![A-Za-z])|(?<![A-Za-z])KOSDAQ(?![A-Za-z])", Pattern.CASE_INSENSITIVE);
     private static final Pattern WINDOW = Pattern.compile("최근\\s*([0-9]+)\\s*거래일(?:간)?");
-    private static final Pattern TODAY = Pattern.compile("오늘");
+    private static final Pattern TODAY = Pattern.compile("오늘|당일|금일");
     private static final Pattern RANKING = Pattern.compile(
         "(?:(거래량|거래대금|상승률|등락률)\\s*)?(상위|TOP)\\s*([0-9]+)?\\s*(?:종목|개|건)?(?![가-힣A-Za-z0-9])", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CODE = Pattern.compile("(?<![0-9A-Za-z])([0-9]{6})(?![0-9A-Za-z])");
+    private static final Pattern RESULT_COUNT = Pattern.compile("(?<![0-9A-Za-z.,+\\-])([0-9]+)\\s*(?:개|종목)(?![가-힣A-Za-z0-9])");
+    private static final Pattern CODE = Pattern.compile("(?<![0-9A-Za-z])([0-9]{6})(?![0-9A-Za-z]|\\s*개)");
     private static final Pattern FOREIGN = Pattern.compile("외국인(?:과|와|이|가|은|는)?");
     private static final Pattern INSTITUTION = Pattern.compile("기관(?:과|와|이|가|은|는)?");
     private static final Pattern NET_BUY = Pattern.compile("순매수(?:하는|한|중인|중)?");
-    private static final Pattern DUAL_BUY = Pattern.compile("쌍끌이");
+    private static final Pattern DUAL_BUY = Pattern.compile("쌍끌이(?:\\s*(?:순\\s*)?매수(?:하는|한|중인|중)?)?");
+    private static final Pattern JOINT_BUY = Pattern.compile("(?:동반|동시|함께|같이)\\s*(?:(?:순\\s*)?매수(?:하는|한|중인|중)?|사들인|산)");
+    private static final Pattern PULLBACK_REBOUND = Pattern.compile("급등\\s*후\\s*눌림목(?:에서)?\\s*반등(?:하는|한)?");
+    private static final Pattern HIGH_52W = Pattern.compile("(?:최근\\s*)?52\\s*주\\s*(?:신고가|최고가(?=\\s*(?:경신|갱신|돌파)))(?:를?\\s*(?:경신|갱신|돌파)(?:한)?)?");
     private static final Pattern DIRECTION = Pattern.compile("(?<![가-힣A-Za-z])(상승|하락)(?:하는|한)?(?=\\s|종목|$|[(),;:])");
     private static final Pattern GENERIC = Pattern.compile(
         "종목(?:들을|들|을|만)?|조건\\s*검색|종목\\s*검색|검색|조건|찾아\\s*줘|보여\\s*줘|알려\\s*줘|찾기|해\\s*주세요|해주세요|해줘");
@@ -42,7 +46,7 @@ public class KeywordSearchQueryParser {
     private static final Pattern LEFTOVER_AMOUNT = Pattern.compile(
         NUMBER + "\\s*(만원|억원|원|만주|억주|주|%|만|억)|(?<![가-힣A-Za-z0-9])[0-9]+(?:[,.][0-9]+)?(?![가-힣A-Za-z0-9])");
     private static final List<Pattern> UNSUPPORTED = List.of(
-        Pattern.compile("신고가|저평가|공시|뉴스|테마|관련주|급증|전고점|돌파"),
+        Pattern.compile("신고가|급등|눌림목|반등|52\\s*주|근접|저평가|우량주|공시|뉴스|테마|관련주|급증|전고점|돌파"),
         Pattern.compile("제외|아닌|아니고|말고|순매도|매도|않는|않은|없는|없이|또는"),
         Pattern.compile("(?<![A-Za-z])OR(?![A-Za-z])", Pattern.CASE_INSENSITIVE)
     );
@@ -75,8 +79,13 @@ public class KeywordSearchQueryParser {
         remaining = parseRanking(remaining, state);
         remaining = parseNumeric(remaining, state);
         remaining = parseFlow(remaining, state);
-        remaining = parseDirection(remaining, state);
         remaining = parseCode(remaining, state);
+        boolean dailyPattern=state.filters.stream().anyMatch(filter -> isDailyPattern(filter.field()));
+        if(dailyPattern || state.filters.stream().filter(filter -> filter.field().endsWith("_NET")).count()==2)
+            remaining=parseResultCount(remaining,state);
+        remaining = parseDirection(remaining, state);
+        if (state.todayOnly && dailyPattern)
+            state.unsupported.add("장중 당일 조건은 완료 일봉이 필요한 급등 후 눌림목 반등·52주 신고가와 함께 적용할 수 없습니다");
         remaining = GENERIC.matcher(remaining).replaceAll(" ");
         remaining = CONNECTOR.matcher(remaining).replaceAll(" ");
         remaining = normalize(remaining.replaceAll("[(),;:·\\\"']", " "));
@@ -98,6 +107,13 @@ public class KeywordSearchQueryParser {
     }
 
     private String parseResearch(String input,State state) {
+        Matcher pullback = PULLBACK_REBOUND.matcher(input);
+        if (pullback.find()) state.add(new Filter("PULLBACK_REBOUND", "EQ", BigDecimal.ONE,
+            "급등 후 눌림목 반등 (최근 20거래일 내 하루 +8% 이상, 전일 종가가 급등 종가보다 3~10% 낮고 최신 완료일 +1% 이상)"));
+        Matcher high = HIGH_52W.matcher(pullback.replaceAll(" "));
+        if (high.find()) state.add(new Filter("HIGH_52W", "EQ", BigDecimal.ONE,
+            "최근 5거래일 중 일봉 고가가 해당 거래일 직전 52주 최고가 초과"));
+        input = high.replaceAll(" ");
         Matcher ratio=VALUATION.matcher(input);
         while(ratio.find()) {
             String field=ratio.group().trim().substring(0,3).toUpperCase(java.util.Locale.ROOT);
@@ -217,10 +233,28 @@ public class KeywordSearchQueryParser {
         return matcher.replaceAll(" ");
     }
 
+    private String parseResultCount(String input,State state) {
+        Matcher matcher=RESULT_COUNT.matcher(input);
+        Integer selected=state.rankingExplicit?state.limit:null;
+        while(matcher.find()) {
+            BigDecimal requested=new BigDecimal(matcher.group(1));
+            if(requested.signum()<=0) {
+                state.unsupported.add("검색 결과 수는 1개 이상이어야 합니다");
+                continue;
+            }
+            int limit=requested.min(BigDecimal.valueOf(20)).intValueExact();
+            if(selected!=null && selected!=limit) state.unsupported.add("검색 결과 수를 하나만 지정해 주세요");
+            else selected=limit;
+        }
+        if(selected!=null) state.limit=selected;
+        return matcher.replaceAll(" ");
+    }
+
     private String parseFlow(String input, State state) {
         boolean foreign = FOREIGN.matcher(input).find();
         boolean institution = INSTITUTION.matcher(input).find();
-        boolean dual = DUAL_BUY.matcher(input).find();
+        boolean joint = foreign && institution && JOINT_BUY.matcher(input).find();
+        boolean dual = DUAL_BUY.matcher(input).find() || joint;
         boolean buy = NET_BUY.matcher(input).find();
         if (dual || ((foreign || institution) && buy)) {
             if (dual || foreign) state.add(new Filter("FOREIGN_NET", "GT", BigDecimal.ZERO, "외국인 순매수"));
@@ -232,7 +266,12 @@ public class KeywordSearchQueryParser {
         String remaining = FOREIGN.matcher(input).replaceAll(" ");
         remaining = INSTITUTION.matcher(remaining).replaceAll(" ");
         remaining = DUAL_BUY.matcher(remaining).replaceAll(" ");
+        if (joint) remaining = JOINT_BUY.matcher(remaining).replaceAll(" ");
         return NET_BUY.matcher(remaining).replaceAll(" ");
+    }
+
+    static boolean isDailyPattern(String field) {
+        return "PULLBACK_REBOUND".equals(field) || "HIGH_52W".equals(field);
     }
 
     private String parseDirection(String input, State state) {

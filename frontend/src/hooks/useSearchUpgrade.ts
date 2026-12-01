@@ -12,7 +12,7 @@ import { getStoredToken } from '../contexts/AuthContext'
 /**
  * 종목·조건 검색 업그레이드 — 실데이터 검색과 AI 조건검색 엔진을 한 검색으로 합친다.
  *
- * 검색어가 들어오면 실데이터 검색(HomePage)과 엔진 번역을 동시에 시작하고, 둘 다 도착하면 하나를 고른다.
+ * 실데이터 응답에서 KIS 직접 판정이 확인되면 결과를 그대로 표시한다. 다른 검색에는 일봉 엔진을 연결한다.
  *
  * - keyword: 실데이터 검색이 질문을 해석했다. 그 결과를 그대로 쓰고, 종목마다 엔진의 위험 등급·변동 범위·
  *   일봉 근거를 붙인다. 엔진도 같은 조건을 이해했다면 그 조건의 과거 성과를 함께 보여준다.
@@ -83,7 +83,7 @@ function waitForProgress(delay: number, signal: AbortSignal): Promise<boolean> {
 
 /** 실데이터 검색이 조건을 못 읽고 남은 단어를 종목명으로 찾았는지. */
 export function fellBackToNameSearch(result: KeywordSearchResponse | null) {
-  return !!result && result.appliedConditions.some(c => c.startsWith('종목명에'))
+  return !!result && result.verificationMode !== 'KIS_RULES' && result.appliedConditions.some(c => c.startsWith('종목명에'))
 }
 
 export function isExactNameLookup(result: KeywordSearchResponse | null, query: string) {
@@ -135,31 +135,32 @@ export function useSearchUpgrade(
   requestId = 0,
 ): SearchUpgrade {
   const requestKey = `${requestId}:${query}`
+  const { result, loading, error } = keyword
+  const kisRules = result?.verificationMode === 'KIS_RULES'
   const [translation, setTranslation] = useState<{ requestKey: string; value: Translation | null; error: string | null } | null>(null)
   const [state, setState] = useState<{ requestKey: string; result: SearchUpgrade } | null>(null)
 
-  // 1) 검색어가 정해지는 즉시 번역을 시작한다 — 실데이터 검색과 병렬.
+  // KIS가 직접 판정하는 검색은 별도의 번역이나 일봉 엔진 호출이 필요하지 않다.
   useEffect(() => {
-    if (!query) return
+    if (!query || loading || kisRules) return
     const ctl = new AbortController()
     engineApi.translate(query, ctl.signal).then(
       value => { if (!ctl.signal.aborted) setTranslation({ requestKey, value: applyRequestedCount(query, value), error: null }) },
       e => { if (!ctl.signal.aborted) setTranslation({ requestKey, value: null, error: message(e) }) },
     )
     return () => ctl.abort()
-  }, [query, requestKey])
+  }, [query, requestKey, loading, kisRules])
 
   // 2) 실데이터 결과와 번역이 모두 오면 어느 쪽이 이끌지 정하고 보강한다.
-  const { result, loading, error } = keyword
   useEffect(() => {
-    if (!query || loading || !translation || translation.requestKey !== requestKey) return
+    if (!query || loading || !kisRules && (!translation || translation.requestKey !== requestKey)) return
     if (!result && !error) return
     const ctl = new AbortController()
     const plainNameLookup = isExactNameLookup(result, query)
-    const t = plainNameLookup ? null : translation.value
+    const t = plainNameLookup || kisRules ? null : translation?.value ?? null
     const done = (next: SearchUpgrade) => { if (!ctl.signal.aborted) setState({ requestKey, result: next }) }
     const keywordVerified = canVerifyKeywordConditions(result)
-    const translationIssue = plainNameLookup ? null : getTranslationIssue(t, translation.error)
+    const translationIssue = plainNameLookup || kisRules ? null : getTranslationIssue(t, translation?.error ?? null)
     if (!keywordVerified && translationIssue) {
       done({ status: 'blocked', issue: translationIssue })
       return
@@ -283,7 +284,7 @@ export function useSearchUpgrade(
         }
 
         // 실데이터 검색이 이끈다 — 종목마다 일봉 위험·근거를 붙인다.
-        const codes = (result?.matches ?? []).slice(0, 50).map(m => m.code)
+        const codes = kisRules ? [] : (result?.matches ?? []).slice(0, 50).map(m => m.code)
         let risk: Record<string, RiskCheckItem> = {}
         let riskAsOf: string | null = null
         let updatedResult: KeywordSearchResponse | undefined
@@ -301,7 +302,7 @@ export function useSearchUpgrade(
         }
         if (result && keywordVerified) {
           await track(result, async next => {
-            const missing = next.matches.slice(0, 50).map(m => m.code).filter(code => !risk[code])
+            const missing = kisRules ? [] : next.matches.slice(0, 50).map(m => m.code).filter(code => !risk[code])
             if (missing.length) {
               const extraRisk = await engineApi.risk(missing, riskAsOf ?? undefined, ctl.signal).catch(() => null)
               if (ctl.signal.aborted) return
@@ -317,7 +318,7 @@ export function useSearchUpgrade(
       }
     })()
     return () => ctl.abort()
-  }, [query, requestKey, result, loading, error, translation])
+  }, [query, requestKey, result, loading, error, translation, kisRules])
 
   if (!query) return { status: 'idle' }
   return state?.requestKey === requestKey ? state.result : { status: 'working' }

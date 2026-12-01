@@ -44,9 +44,12 @@ public final class KoreanMarketCalendar {
         LocalDate.of(2026, 2, 18),  // 설날 연휴
         LocalDate.of(2026, 3, 1),   // 삼일절
         LocalDate.of(2026, 3, 2),   // 대체공휴일
+        LocalDate.of(2026, 5, 1),   // 근로자의날
         LocalDate.of(2026, 5, 5),   // 어린이날
         LocalDate.of(2026, 5, 25),  // 석가탄신일
+        LocalDate.of(2026, 6, 3),   // 지방선거일
         LocalDate.of(2026, 6, 6),   // 현충일
+        LocalDate.of(2026, 7, 17),  // 제헌절
         LocalDate.of(2026, 8, 15),  // 광복절
         LocalDate.of(2026, 8, 17),  // 대체공휴일
         LocalDate.of(2026, 9, 24),  // 추석 연휴

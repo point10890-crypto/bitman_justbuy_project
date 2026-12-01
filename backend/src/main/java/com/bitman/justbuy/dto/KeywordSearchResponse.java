@@ -10,8 +10,14 @@ public record KeywordSearchResponse(
     Scope scope, Instant fetchedAt, String sourceStatus, List<String> warnings, List<Match> matches,
     List<ProviderStatus> providers,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) FlowCoverage flowCoverage,
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Progress progress
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Progress progress,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String verificationMode
 ) {
+    public KeywordSearchResponse(String query,String outcome,List<String> appliedConditions,List<String> unsupportedTerms,
+        Scope scope,Instant fetchedAt,String sourceStatus,List<String> warnings,List<Match> matches,List<ProviderStatus> providers,
+        FlowCoverage flowCoverage,Progress progress) {
+        this(query,outcome,appliedConditions,unsupportedTerms,scope,fetchedAt,sourceStatus,warnings,matches,providers,flowCoverage,progress,null);
+    }
     public KeywordSearchResponse(String query,String outcome,List<String> appliedConditions,List<String> unsupportedTerms,
         Scope scope,Instant fetchedAt,String sourceStatus,List<String> warnings,List<Match> matches,List<ProviderStatus> providers) {
         this(query,outcome,appliedConditions,unsupportedTerms,scope,fetchedAt,sourceStatus,warnings,matches,providers,null,null);

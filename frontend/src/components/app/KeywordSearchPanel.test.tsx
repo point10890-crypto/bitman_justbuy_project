@@ -45,6 +45,18 @@ describe('keyword search evidence presentation', () => {
     expect(screen.getByText('시세 관측 시각 미확인')).toBeTruthy()
   })
 
+  it('shows the observed session and distinguishes all matching stocks from the returned subset', () => {
+    show({ ...result, scope: { ...result.scope, matchedCount: 5, truncated: true }, matches: [{
+      ...result.matches[0], evidence: [{ condition: '직전 52주 최고가', observedValue: '48,100', unit: '원',
+        source: 'KIS 완료 일봉', observedAt: '2026-10-12' }],
+    }] })
+
+    const evidence = within(screen.getByRole('list', { name: '검증 종목 조건 판정 근거' }))
+    expect(evidence.getByText('관측 거래일 2026-10-12')).toBeTruthy()
+    expect(evidence.getByText('실측 48,100원 · 출처 KIS 완료 일봉')).toBeTruthy()
+    expect(screen.getByText('조건 일치 5종목 중 1종목 표시')).toBeTruthy()
+  })
+
   it('shows both data providers and the Kiwoom server environment without labelling market observations as synthetic', () => {
     show({ ...result, providers: [
       { source: 'KIS', environment: 'REAL', status: 'AVAILABLE', checkedAt: '2026-10-12T10:00:00+09:00', scope: '주시세 30종목' },
