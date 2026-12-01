@@ -3,6 +3,7 @@ package com.bitman.justbuy.service;
 import com.bitman.justbuy.dto.AnalysisResponse;
 import com.bitman.justbuy.dto.StockPick;
 import com.bitman.justbuy.dto.condition.ConditionCheck;
+import com.bitman.justbuy.dto.condition.ConditionSectionResponse;
 import com.bitman.justbuy.dto.condition.ConditionSignalDto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -22,6 +24,23 @@ class MainConditionServiceTest {
     @Mock ConditionSearchPipeline conditionSearchPipeline;
     @Mock ShortTermRealtimeScanner shortTermRealtimeScanner;
     @Mock JonggaV2SearchService jonggaV2SearchService;
+
+    @Test
+    void closingReplayAppearsOnTheCardWithoutProducingAlertsOrCaptureTimestamps() {
+        var preclose = mock(JonggaPrecloseScanner.class);
+        var row = new ConditionSignalDto("closingBet", "JONGGA_V2", 1, "KH바텍", "060720", "17,140", "-", "-", "-",
+            "+5.28%", "마감 전 완화 후보", 60, 0, 60, "저장 분봉 재검증", List.of(), List.of(), "-", null);
+        when(preclose.section()).thenReturn(Optional.of(new ConditionSectionResponse("closingBet", "closing-bet",
+            "종가매매", "JONGGA_V2", "/api/conditions/closing-bet", "2026-12-01T15:16:00+09:00", "CLOSING_PRECLOSE_REPLAY", List.of(row))));
+        var service = new MainConditionService(conditionSearchPipeline);
+        service.configureJonggaPreclose(preclose);
+
+        assertThat(service.getMain().sections().closingBet().signals()).containsExactly(row);
+        assertThat(service.getMain().sections().alerts().signals()).isEmpty();
+        assertThat(service.getSection("alerts").signals()).isEmpty();
+        assertThat(service.getCaptureTimes("closing-bet").captures()).isEmpty();
+        assertThat(service.getCaptureTimes().captures()).isEmpty();
+    }
 
     @Test
     void mainAlertsAreDerivedFromActualConditionSignals() {

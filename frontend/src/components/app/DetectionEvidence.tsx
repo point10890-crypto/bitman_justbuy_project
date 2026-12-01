@@ -7,14 +7,15 @@ const categories = [
   ['fundamental', '기본적 분석'], ['supply', '수급'],
 ] as const
 
-export function DetectionEvidence({ signal, onAnalyze }: { signal: ConditionSignal; onAnalyze: () => void }) {
+export function DetectionEvidence({ signal, basisAt, onAnalyze }: { signal: ConditionSignal; basisAt?: string; onAnalyze: () => void }) {
   const checks = signal.conditionChecks ?? []
   const passed = checks.filter(c => c.status === 'PASS').length
   const failed = checks.filter(c => c.status === 'FAIL').length
+  const timestamp = formatConditionAsOf(basisAt ?? signal.capturedAt ?? undefined)
   return <section className="detection-evidence" aria-label={`${signal.stockName} 검출 근거`}>
     <header><strong>검출 근거 · {signal.stockName} ({signal.stockCode})</strong>
-      <span>포착 {formatConditionAsOf(signal.capturedAt)} · 통과 {passed} · 미충족 {failed}</span></header>
-    <p>아래는 저장된 관측값의 판정입니다. 후보 편입이 모든 조건의 통과를 의미하지 않습니다. 거래대금 재조회 시각과 최초 포착 시각은 다를 수 있습니다.</p>
+      <span>{timestamp && `${basisAt !== undefined ? '기준' : '포착'} ${timestamp} · `}통과 {passed} · 미충족 {failed}</span></header>
+    <p>아래는 저장된 관측값의 판정입니다. 후보 편입이 모든 조건의 통과를 의미하지 않습니다.{basisAt === undefined && ' 거래대금 재조회 시각과 최초 포착 시각은 다를 수 있습니다.'}</p>
     {categories.map(([key, title]) => {
       const items = checks.filter(c => c.category === key)
       const status = items.some(c => c.status === 'FAIL') ? '미충족 있음' : items.some(c => c.status === 'PASS') ? '확인된 근거' : '근거 미확인'

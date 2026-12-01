@@ -30,7 +30,7 @@ export interface ConditionSignal {
   evidence: string[]
   riskFlags: string[]
   invalidation: string
-  capturedAt: string
+  capturedAt: string | null
   conditionChecks?: ConditionCheck[]
 }
 

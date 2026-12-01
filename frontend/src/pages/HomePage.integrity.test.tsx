@@ -165,6 +165,61 @@ it('marks only relaxed closing candidates while their evidence is collapsed', ()
   expect(card.getByText('별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.')).toBeTruthy()
 })
 
+it('shows closing re-evaluation with the archived cutoff and the original public outcome', () => {
+  const replay = precloseSection('CLOSING_PRECLOSE_REPLAY', true)
+  const asOf = '2026-10-12T15:16:00+09:00'
+  main.sections.closingBet = { ...replay, asOf, signals: [{
+    ...replay.signals[0], stockName: '저장 분봉 후보', status: '마감 전 완화 후보', capturedAt: null, currentPrice: '-',
+    riskFlags: ['익일 시가 갭 가능'],
+  }] }
+  main.asOf = '2026-10-12T18:15:00+09:00'
+  vi.mocked(Date.now).mockReturnValue(Date.parse(main.asOf))
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  expect(card.getByText('저장 분봉 재검증 · 오늘 15:16 기준')).toBeTruthy()
+  expect(card.getByText('15:16 최종 스캔의 공개 후보는 0건이었습니다. 확인된 KIS 저장 분봉만 장 마감 후 다시 판정했습니다.')).toBeTruthy()
+  expect(card.queryByText(/정규장 15:06|별도로 적용한 완화 기준|신호별 리스크/)).toBeNull()
+  expect(card.getByRole('button', { name: '기존 종가매매 성과 보기' })).toBeTruthy()
+
+  const row = card.getByRole('button', { name: /저장 분봉 후보/ })
+  expect(within(row).getByText('완화 기준')).toBeTruthy()
+  expect(row.querySelector('[data-mobile-label="당시 관측가"]')?.textContent).toBe('12,300')
+  expect(row.querySelector('[data-mobile-label="현재가"]')?.textContent).toBe('-')
+  expect(row.querySelector('[data-mobile-label="당시 등락률"]')?.textContent).toBe('+5.21%')
+  expect(card.queryByText(/포착/)).toBeNull()
+  fireEvent.click(row)
+  const evidence = within(card.getByRole('region', { name: '저장 분봉 후보 검출 근거' }))
+  expect(evidence.getByText(/기준 오늘 15:16/)).toBeTruthy()
+  expect(evidence.queryByText(/포착/)).toBeNull()
+  expect(evidence.getByText('익일 시가 갭 가능')).toBeTruthy()
+})
+
+it.each([
+  ['CLOSING_PRECLOSE_EMPTY', '2026-10-12T15:16:37+09:00', false, true],
+  ['CLOSING_PRECLOSE_LAST_EMPTY', '2026-10-12T15:16:37+09:00', false, true],
+  ['CLOSING_PRECLOSE_PARTIAL', '2026-10-12T15:16:37+09:00', false, true],
+  ['CLOSING_PRECLOSE_PARTIAL', '2026-10-12T15:16:37+09:00', true, false],
+  ['CLOSING_PRECLOSE_PARTIAL', '2026-10-12T15:17:00+09:00', false, false],
+])('can refresh %s (%s, rows: %s) with a replay of the same scan only', async (status, asOf, hasSignals, usesReplay) => {
+  const initial = precloseSection(status, hasSignals)
+  const replay = precloseSection('CLOSING_PRECLOSE_REPLAY', true)
+  main.sections.closingBet = { ...initial, asOf }
+  vi.mocked(fetchConditionSection).mockResolvedValue({
+    ...replay, asOf: '2026-10-12T15:16:00+09:00', signals: [{
+      ...replay.signals[0], stockName: '저장 분봉 후보', status: '마감 전 완화 후보', capturedAt: null, currentPrice: '-',
+    }],
+  })
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  fireEvent.click(card.getByRole('button', { name: '종가매매 상위 후보 새로고침' }))
+  await waitFor(() => expect(card.queryByText(/최신 후보 불러오는 중/)).toBeNull())
+  expect(Boolean(card.queryByText(/저장 분봉 재검증/))).toBe(usesReplay)
+  expect(Boolean(card.queryByText('저장 분봉 후보'))).toBe(usesReplay)
+  expect(Boolean(card.queryByText('장마감 전 검증 종목'))).toBe(hasSignals)
+})
+
 it.each([
   ['CLOSING_PRECLOSE_EMPTY', '장마감 전 포착 0건', '확인한 범위에 장마감 전 조건을 충족한 종목이 없습니다.'],
   ['CLOSING_PRECLOSE_LAST_EMPTY', '장마감 전 마지막 포착 0건', '마지막 검색에서 조건을 충족한 종목이 없습니다.'],

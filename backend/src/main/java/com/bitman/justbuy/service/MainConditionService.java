@@ -129,7 +129,7 @@ public class MainConditionService {
         allSignals.addAll(swing.signals());
         allSignals.addAll(leaders.signals());
         allSignals.addAll(themes.signals());
-        allSignals.addAll(closingBet.signals());
+        if (!JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) allSignals.addAll(closingBet.signals());
         ConditionSectionResponse alerts = alertsSection(allSignals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
 
         return MainConditionResponse.full(
@@ -320,7 +320,7 @@ public class MainConditionService {
             signals.addAll(swing.signals());
             signals.addAll(leaders.signals());
             signals.addAll(themes.signals());
-            signals.addAll(closingBet.signals());
+            if (!JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) signals.addAll(closingBet.signals());
             return alertsSection(signals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
         }
 
@@ -455,7 +455,7 @@ public class MainConditionService {
                                                               List<ConditionSectionResponse> sections) {
         List<ConditionCaptureTimeDto> captures = new ArrayList<>();
         for (ConditionSectionResponse section : sections) {
-            if (section == null || section.signals() == null) continue;
+            if (section == null || section.signals() == null || JonggaPrecloseScanner.REPLAY.equals(section.sourceStatus())) continue;
             for (ConditionSignalDto signal : section.signals()) {
                 String capturedAt = normalizeDisplay(signal.capturedAt(), section.asOf());
                 captures.add(new ConditionCaptureTimeDto(

@@ -77,7 +77,7 @@ final class JonggaPrecloseSnapshotStore {
                     || JonggaPrecloseScanner.LEGACY_STRATEGY_VERSION.equals(value.strategy()))
                 || !day.equals(value.date()) || value.minuteCutoff() == null || value.publishedAt() == null
                 || value.minuteCutoff().isAfter(value.publishedAt())
-                || !JonggaPrecloseScanner.isPrecloseStatus(value.status())
+                || !JonggaPrecloseScanner.isStoredStatus(value.status())
                 || value.signals() == null || value.signals().size() > 3) return Optional.empty();
             var publication = value.publishedAt().atZone(KST);
             if (!day.equals(publication.toLocalDate()) || !publication.toLocalTime().isBefore(LocalTime.of(15, 20))) {

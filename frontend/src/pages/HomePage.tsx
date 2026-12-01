@@ -20,7 +20,7 @@ type Section = {
   query?: string
   scheduleLabel?: string
   columns: string[]
-  rows: Array<{ name: string; a: string; b: string; c: string; code?: string; summary?: string; capturedAt?: string; captureTime?: string; signal?: ConditionSignal }>
+  rows: Array<{ name: string; a: string; b: string; c: string; code?: string; summary?: string; captureTime?: string; signal?: ConditionSignal }>
 }
 
 const sections: Section[] = [
@@ -117,7 +117,6 @@ function rowsFromCondition(section: ConditionSectionResponse | undefined, fallba
     c: engine || preclose ? signal.maxReturnPct || '-'
       : riskPrices ? signal.stopLoss || '-' : signal.maxReturnPct && signal.maxReturnPct !== '-' ? signal.maxReturnPct : signal.status,
     summary: signal.summary,
-    capturedAt: signal.capturedAt,
     captureTime: formatKstTime(signal.capturedAt),
   }))
 }
@@ -132,6 +131,9 @@ const isEngineSection = (section: ConditionSectionResponse | undefined) => !!sec
 // 조건검색기 카드: 종목명(포착 시각) | 포착가 | 현재가 | 포착 후
 const ENGINE_COLUMNS = ['종목명', '포착가', '현재가', '포착 후']
 const PRECLOSE_COLUMNS = ['종목명', '포착가', '현재가', '당일 등락률']
+const PRECLOSE_REPLAY_COLUMNS = ['종목명', '당시 관측가', '현재가', '당시 등락률']
+const PRECLOSE_REPLAY_STATUS = 'CLOSING_PRECLOSE_REPLAY'
+const PRECLOSE_REPLAY_ORIGINAL_STATUSES = new Set(['CLOSING_PRECLOSE_EMPTY', 'CLOSING_PRECLOSE_LAST_EMPTY', 'CLOSING_PRECLOSE_PARTIAL'])
 const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string }>([
   ['CLOSING_PRECLOSE', { label: '장마감 전 포착' }],
   ['CLOSING_PRECLOSE_EMPTY', { label: '장마감 전 포착 0건', message: '확인한 범위에 장마감 전 조건을 충족한 종목이 없습니다.' }],
@@ -139,6 +141,7 @@ const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string 
   ['CLOSING_PRECLOSE_UNAVAILABLE', { label: '장마감 전 자료 미확인', message: '필요한 자료를 확인할 수 없어 후보 표시를 보류했습니다.' }],
   ['CLOSING_PRECLOSE_LAST', { label: '장마감 전 마지막 포착' }],
   ['CLOSING_PRECLOSE_LAST_EMPTY', { label: '장마감 전 마지막 포착 0건', message: '마지막 검색에서 조건을 충족한 종목이 없습니다.' }],
+  [PRECLOSE_REPLAY_STATUS, { label: '저장 분봉 재검증', message: '15:16 최종 스캔의 공개 후보는 0건이었습니다. 확인된 KIS 저장 분봉만 장 마감 후 다시 판정했습니다.' }],
 ])
 
 const ENGINE_RULES: Record<string, string> = {
@@ -171,7 +174,7 @@ function sectionSourceStatus(section: ConditionSectionResponse | undefined) {
   return '조건검색 준비'
 }
 
-function formatKstTime(value?: string) {
+function formatKstTime(value: string | null) {
   if (!value || isConditionDateOnly(value)) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
@@ -435,17 +438,24 @@ export default function HomePage() {
     const manual = endpointSections[section.id]
     const mainTime = snapshotTime(mainSection?.asOf)
     const manualTime = snapshotTime(manual?.data.asOf)
+    // A replay uses the observation cutoff, which precedes the original publication in the same scan minute.
+    const sameScanReplay = section.id === 'closing-bet' && manual?.data.sourceStatus === PRECLOSE_REPLAY_STATUS
+      && manual.data.signals?.length > 0 && mainSection?.signals?.length === 0
+      && PRECLOSE_REPLAY_ORIGINAL_STATUSES.has(mainSection.sourceStatus)
+      && Math.floor(manualTime / 60_000) === Math.floor(mainTime / 60_000)
     const usesManual = !!manual && manual.feed === mainConditions
-      && (!mainSection || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
+      && (sameScanReplay || !mainSection || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
     const apiSection = manual && usesManual ? manual.data : mainSection
     const sourceStatus = apiSection?.sourceStatus
     const preclose = section.id === 'closing-bet' && sourceStatus ? PRECLOSE_PRESENTATION.get(sourceStatus) : undefined
+    const precloseReplay = section.id === 'closing-bet' && sourceStatus === PRECLOSE_REPLAY_STATUS
     const closingArchive = section.id === 'closing-bet' && (sourceStatus === 'PRECOMPUTED' || sourceStatus === 'STALE_CACHE')
     const latestAnalysis = preclose ? null : latestAnalysisPresentation(apiSection)
     const rows = rowsFromCondition(apiSection, section.rows, !!preclose)
     const observedChange = (section.id === 'short-term' && sourceStatus === 'REALTIME_SCAN')
       || (section.id === 'leaders' && sourceStatus === 'LEADER_SCAN')
-    const columns = preclose ? PRECLOSE_COLUMNS : isEngineSection(apiSection) ? [...ENGINE_COLUMNS] : [...section.columns]
+    const columns = precloseReplay ? PRECLOSE_REPLAY_COLUMNS : preclose ? PRECLOSE_COLUMNS
+      : isEngineSection(apiSection) ? [...ENGINE_COLUMNS] : [...section.columns]
     if ((section.id === 'short-term' || section.id === 'leaders') && apiSection && !observedChange && !isEngineSection(apiSection)) {
       columns[3] = '목표 상승 여력'
     }
@@ -453,6 +463,7 @@ export default function HomePage() {
     return {
       ...section,
       preclose: !!preclose,
+      precloseReplay,
       columns,
       rows,
       sourceStatus: endpointLoading === section.id ? '최신 후보 불러오는 중' : rows.length === 0 && latestAnalysis
@@ -462,7 +473,7 @@ export default function HomePage() {
       asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf),
       latestAnalysisMessage: preclose?.message ?? (isEngineSection(apiSection) && rows.length === 0
         ? engineEmptyMessage(section.id) : latestAnalysis?.message),
-      warning: sectionWarning(apiSection),
+      warning: precloseReplay ? '' : sectionWarning(apiSection),
     }
   })
 
@@ -559,9 +570,9 @@ export default function HomePage() {
             </div>
           )}
 
-          {section.preclose && <div className="condition-warning-strip">정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준</div>}
+          {section.preclose && !section.precloseReplay && <div className="condition-warning-strip">정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준</div>}
 
-          {section.rows.some(row => row.relaxed) && (
+          {!section.precloseReplay && section.rows.some(row => row.relaxed) && (
             <div className="condition-warning-strip">별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.</div>
           )}
 
@@ -589,7 +600,7 @@ export default function HomePage() {
                   <span className="rank-name-copy">
                     <span>{locked ? maskValue(row.name) : row.name}</span>
                     {row.relaxed && <small className="rank-relaxed-label">완화 기준</small>}
-                    {row.captureTime && <em>포착 {row.captureTime}</em>}
+                    {!section.precloseReplay && row.captureTime && <em>포착 {row.captureTime}</em>}
                     <span className="rank-evidence-hint">검출 근거 {expandedEvidence === `${section.id}-${row.code || row.name}` ? '접기' : '펼치기'}</span>
                   </span>
                 </span>
@@ -598,7 +609,8 @@ export default function HomePage() {
                 <span data-mobile-label={section.columns[3]} className={row.c.startsWith('+') ? 'profit-text' : ''}>{locked ? maskValue(row.c) : row.c}</span>
               </button>
               {!locked && row.signal && expandedEvidence === `${section.id}-${row.code || row.name}` &&
-                <DetectionEvidence signal={row.signal} onAnalyze={() => section.mode && runAnalysis(`${row.name} ${section.title} 상세 분석`, section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
+                <DetectionEvidence signal={row.signal} basisAt={section.precloseReplay ? section.asOf : undefined}
+                  onAnalyze={() => section.mode && runAnalysis(`${row.name} ${section.title} 상세 분석`, section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
               </Fragment>
             ))}
             {section.rows.length === 0 && (

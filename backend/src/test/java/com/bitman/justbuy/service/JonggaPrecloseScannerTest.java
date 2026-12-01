@@ -159,6 +159,47 @@ class JonggaPrecloseScannerTest {
     }
 
     @Test
+    void separatesSameDayReplayFromTheOriginalEmptyScanAndDoesNotWriteIt() throws Exception {
+        var session = data.resolve("jongga-preclose").resolve("2026-11-30");
+        Files.createDirectories(session);
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var original = mapper.createObjectNode()
+            .put("schemaVersion", 1).put("strategy", "KRX_PRECLOSE_V1").put("date", "2026-11-30")
+            .put("minuteCutoff", SCAN_AT.toString()).put("publishedAt", SCAN_AT.plusSeconds(2).toString())
+            .put("status", "CLOSING_PRECLOSE_PARTIAL");
+        original.putArray("signals");
+        var assessments = original.putArray("assessments");
+        var assessment = assessments.addObject()
+            .put("stockCode", "060720").put("stockName", "KH바텍").put("dayChangePct", 5.28)
+            .put("rankingSource", "TURNOVER").put("rankingFetchedAt", SCAN_AT.toString());
+        var observation = relaxedObservation();
+        assessment.set("observation", mapper.valueToTree(observation));
+        assessment.set("judgement", mapper.valueToTree(JonggaPrecloseStrategy.evaluate(observation.facts(), 5.28, SCAN_AT)));
+        var lateAssessment = assessment.deepCopy().put("stockName", "마감 이후 자료").put("stockCode", "005930");
+        lateAssessment.set("observation", mapper.valueToTree(new JonggaPrecloseKisSource.Observation(
+            observation.facts(), SCAN_AT.plusSeconds(3), SCAN_AT)));
+        assessments.add(lateAssessment);
+        var file = session.resolve(SCAN_AT.plusSeconds(2).toEpochMilli() + ".json");
+        String frozen = original.toString();
+        Files.writeString(file, frozen);
+
+        assertThat(scanner(Instant.parse("2026-11-30T06:29:00Z")).section().orElseThrow().signals()).isEmpty();
+        var replay = scanner(Instant.parse("2026-11-30T09:00:00Z")).section().orElseThrow();
+
+        assertThat(replay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_REPLAY");
+        assertThat(replay.asOf()).isEqualTo("2026-11-30T15:16:25+09:00");
+        assertThat(replay.signals()).singleElement().satisfies(row -> {
+            assertThat(row.stockCode()).isEqualTo("060720");
+            assertThat(row.capturePrice()).isEqualTo("17,140");
+            assertThat(row.currentPrice()).isEqualTo("-");
+            assertThat(row.capturedAt()).isNull();
+        });
+        assertThat(Files.readString(file)).isEqualTo(frozen);
+        assertThat(scanner(Instant.parse("2026-12-01T09:00:00Z")).section()).isEmpty();
+        verifyNoInteractions(kis, source);
+    }
+
+    @Test
     void separatesVerifiedZeroFromUnavailableAndDoesNotScanInTheAuction() {
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(
             new KisApiService.SourceBatch<>(List.of(row("과열", "005930", "19")), SCAN_AT, true));
