@@ -165,6 +165,36 @@ it('marks only relaxed closing candidates while their evidence is collapsed', ()
   expect(card.getByText('별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.')).toBeTruthy()
 })
 
+it.each(['CLOSING_PRECLOSE', 'CLOSING_PRECLOSE_LAST', 'CLOSING_PRECLOSE_PARTIAL', 'CLOSING_PRECLOSE_REPLAY'])('labels the separate watch criteria and observation provenance on %s candidates', status => {
+  const replay = status === 'CLOSING_PRECLOSE_REPLAY'
+  const closing = precloseSection(status, true)
+  const asOf = '2026-10-12T15:16:37+09:00'
+  main.sections.closingBet = { ...closing, asOf, signals: [{
+    ...closing.signals[0], stockName: '장마감 전 예시 종목', status: '마감 전 관찰 후보',
+    capturedAt: null, currentPrice: '-',
+  }] }
+  main.sections.shortTerm.signals[0].status = '마감 전 관찰 후보'
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  const row = card.getByRole('button', { name: /장마감 전 예시 종목/ })
+  expect(within(row).getByText('관찰 후보')).toBeTruthy()
+  expect(screen.getAllByText('관찰 후보')).toHaveLength(1)
+  expect(within(row).queryByText('완화 기준')).toBeNull()
+  const note = card.getByText(/관찰 후보는 별도 관찰 기준을 충족한 종목이며, 기존 종가매매 기준의 후보와 다를 수 있습니다\./)
+  if (replay) expect(note.textContent).toContain('15:16 최종 스캔의 공개 후보는 0건이었습니다.')
+  if (status === 'CLOSING_PRECLOSE_PARTIAL') expect(note.textContent).toContain('일부 종목의 자료를 확인하지 못했습니다.')
+  expect(card.getByText(`${replay ? '저장 분봉 재검증' : '마감 전 관찰 후보'} · 오늘 15:16 기준`)).toBeTruthy()
+  expect(row.querySelector('[data-mobile-label="당시 관측가"]')?.textContent).toBe('12,300')
+  expect(row.querySelector('[data-mobile-label="현재가"]')?.textContent).toBe('-')
+  expect(row.querySelector('[data-mobile-label="당시 등락률"]')?.textContent).toBe('+5.21%')
+  expect(card.queryByText(/포착/)).toBeNull()
+  fireEvent.click(row)
+  const evidence = within(card.getByRole('region', { name: '장마감 전 예시 종목 검출 근거' }))
+  expect(evidence.getByText(/기준 오늘 15:16/)).toBeTruthy()
+  expect(evidence.queryByText(/포착/)).toBeNull()
+})
+
 it('shows closing re-evaluation with the archived cutoff and the original public outcome', () => {
   const replay = precloseSection('CLOSING_PRECLOSE_REPLAY', true)
   const asOf = '2026-10-12T15:16:00+09:00'

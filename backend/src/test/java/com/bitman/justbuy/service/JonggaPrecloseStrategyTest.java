@@ -77,6 +77,23 @@ class JonggaPrecloseStrategyTest {
         });
     }
 
+    @Test void savedDecemberSecondCandidateQualifiesForWatchOnMeasuredLateRebound() {
+        Instant cutoff = Instant.parse("2026-12-02T06:16:00Z");
+        var facts = samsungElectroFacts(cutoff);
+        assertThat(JonggaPrecloseStrategy.evaluate(facts, 5.31, cutoff).eligible()).isFalse();
+        assertThat(JonggaPrecloseStrategy.evaluateRelaxed(facts, 5.31, cutoff).eligible()).isFalse();
+
+        var result = JonggaPrecloseStrategy.evaluateWatch(facts, 5.31, cutoff);
+
+        assertThat(result.setups()).containsExactly("LATE_REBOUND_WATCH");
+        assertThat(result.checks()).allMatch(check -> "PASS".equals(check.status()));
+        assertThat(result.checks()).anyMatch(check -> "technical.5".equals(check.id()) && check.observedValue().equals("+0.20%"));
+        assertThat(JonggaPrecloseStrategy.evaluateWatch(new Facts(980000, 1035500, 923_951_844_000L, null,
+            facts.minutes().subList(0, 19)), 5.31, cutoff).eligible()).isFalse();
+        assertThat(JonggaPrecloseStrategy.evaluateWatch(new Facts(995000, 1035500, 923_951_844_000L, null,
+            facts.minutes()), 5.31, cutoff).eligible()).isFalse();
+    }
+
     @Test void relaxedMomentumStillRequiresActualBarsLiquidityAndVolume() {
         Instant cutoff = Instant.parse("2026-12-01T06:16:00Z");
         List<Minute> bars = khVatecMinutes(cutoff);
@@ -133,6 +150,17 @@ class JonggaPrecloseStrategyTest {
             20673, 6378, 1365, 3115, 2903, 1301, 10950, 8151, 5277, 2987};
         return IntStream.range(0, closes.length).mapToObj(i ->
             new Minute(cutoff.minusSeconds((20L - i) * 60), closes[i], volumes[i])).toList();
+    }
+
+    static Facts samsungElectroFacts(Instant cutoff) {
+        // KIS completed bars 14:56–15:15 from the 2026-12-02 production snapshot.
+        long[] closes = {991000,991000,990000,991000,989000,989000,988000,989000,989000,990000,
+            988000,987500,987000,988000,987000,988000,988000,992000,990000,990000};
+        long[] volumes = {1123,793,980,4331,2251,759,1398,4318,1557,3219,1913,1277,4967,4404,1218,
+            2147,1338,3714,1788,1424};
+        var bars = IntStream.range(0, closes.length).mapToObj(i ->
+            new Minute(cutoff.minusSeconds((20L - i) * 60), closes[i], volumes[i])).toList();
+        return new Facts(980000, 1035500, 923_951_844_000L, 1164000L, bars);
     }
 
     private static List<Minute> bars(int rise, long finalVolume) {

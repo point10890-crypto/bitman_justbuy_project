@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261201-preclose-replay-r36'
+const CACHE_NAME = 'bitman-v20261202-preclose-watch-r37'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',

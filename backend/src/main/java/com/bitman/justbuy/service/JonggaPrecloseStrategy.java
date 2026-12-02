@@ -18,6 +18,7 @@ import java.util.Objects;
 /** Evaluates the observed pre-close setup. Closing auction or subsequent prices are not inputs. */
 final class JonggaPrecloseStrategy {
     static final String RELAXED_STRENGTH_HOLD = "RELAXED_STRENGTH_HOLD";
+    static final String LATE_REBOUND_WATCH = "LATE_REBOUND_WATCH";
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final LocalTime CONTINUOUS_OPEN = LocalTime.of(9, 0);
     private static final LocalTime CONTINUOUS_END = LocalTime.of(15, 20);
@@ -40,7 +41,9 @@ final class JonggaPrecloseStrategy {
         }
     }
 
-    private record Window(Instant endedAt, long firstClose, long nextToLastClose, long lastClose, long highestClose,
+    enum Profile { STRICT, RELAXED, WATCH }
+
+    private record Window(Instant endedAt, long firstClose, long recentFirstClose, long nextToLastClose, long lastClose, long highestClose,
                           BigDecimal previousVolume, BigDecimal recentVolume, BigDecimal priceVolume) {
         BigDecimal totalVolume() { return previousVolume.add(recentVolume); }
 
@@ -55,14 +58,18 @@ final class JonggaPrecloseStrategy {
     }
 
     static Judgement evaluate(Facts facts, double dayChangePct, Instant decisionAt) {
-        return evaluate(facts, dayChangePct, decisionAt, false);
+        return evaluate(facts, dayChangePct, decisionAt, Profile.STRICT);
     }
 
     static Judgement evaluateRelaxed(Facts facts, double dayChangePct, Instant decisionAt) {
-        return evaluate(facts, dayChangePct, decisionAt, true);
+        return evaluate(facts, dayChangePct, decisionAt, Profile.RELAXED);
     }
 
-    private static Judgement evaluate(Facts facts, double dayChangePct, Instant decisionAt, boolean relaxed) {
+    static Judgement evaluateWatch(Facts facts, double dayChangePct, Instant decisionAt) {
+        return evaluate(facts, dayChangePct, decisionAt, Profile.WATCH);
+    }
+
+    static Judgement evaluate(Facts facts, double dayChangePct, Instant decisionAt, Profile profile) {
         Instant cutoff = validCutoff(decisionAt);
         Window window = cutoff == null || facts == null ? null : completedWindow(facts.minutes(), cutoff);
         long turnover = facts == null ? 0 : facts.turnoverWon();
@@ -72,16 +79,19 @@ final class JonggaPrecloseStrategy {
         ConditionCheck change = check("technical.3", "전일 종가 대비 당일 상승률 3~12%",
             cutoff != null && Double.isFinite(dayChangePct) ? format("%+.2f%%", dayChangePct) : null,
             inGainBand(dayChangePct), QUOTE_SOURCE, decisionAt);
-        ConditionCheck range = rangeCheck(facts, window);
+        ConditionCheck range = rangeCheck(facts, window, profile == Profile.WATCH);
         ConditionCheck weightedMean = meanCheck(window);
-        ConditionCheck continuation = continuationCheck(window, relaxed);
+        ConditionCheck continuation = continuationCheck(window, profile);
         var sharedChecks = List.of(liquidity, change, range, weightedMean);
         boolean passesShared = sharedChecks.stream().allMatch(JonggaPrecloseStrategy::passed);
-        if (relaxed) {
+        if (profile != Profile.STRICT) {
             var checks = new ArrayList<>(sharedChecks);
             checks.add(continuation);
-            boolean eligible = passesShared && passed(continuation);
-            return judgement(eligible ? List.of(RELAXED_STRENGTH_HOLD) : List.of(), eligible ? 60 : 0, checks);
+            if (profile == Profile.WATCH) checks.add(lateReboundCheck(window));
+            boolean eligible = checks.stream().allMatch(JonggaPrecloseStrategy::passed);
+            String setup = profile == Profile.WATCH ? LATE_REBOUND_WATCH : RELAXED_STRENGTH_HOLD;
+            int score = profile == Profile.WATCH ? 50 : 60;
+            return judgement(eligible ? List.of(setup) : List.of(), eligible ? score : 0, checks);
         }
         ConditionCheck breakout = breakoutCheck(facts, window);
         List<ConditionCheck> checks = List.of(liquidity, change, range, weightedMean, continuation, breakout);
@@ -102,15 +112,15 @@ final class JonggaPrecloseStrategy {
             .map(check -> (passed(check) ? "충족 · " : "미충족 · ") + check.criterion() + " · " + check.observedValue()).toList());
     }
 
-    private static ConditionCheck rangeCheck(Facts facts, Window window) {
-        String criterion = "최종 완료 분봉 종가 > 당일 시가, 당일 관측 고가의 97% 이상";
+    private static ConditionCheck rangeCheck(Facts facts, Window window, boolean watch) {
+        String criterion = "최종 완료 분봉 종가 > 당일 시가, 당일 관측 고가의 " + (watch ? "95%" : "97%") + " 이상";
         if (window == null || facts == null || facts.todayOpen() <= 0 || facts.todayHigh() < facts.todayOpen()
             || window.highestClose() > facts.todayHigh())
             return check("technical.0", criterion, null, false, RANGE_SOURCE, null);
         long last = window.lastClose();
         return check("technical.0", criterion,
             format("완료 분봉 종가 %,d원 · 당일 시가 %,d원 · 관측 고가 %,d원", last, facts.todayOpen(), facts.todayHigh()),
-            last > facts.todayOpen() && decimal(last).compareTo(decimal(facts.todayHigh()).multiply(new BigDecimal("0.97"))) >= 0,
+            last > facts.todayOpen() && decimal(last).compareTo(decimal(facts.todayHigh()).multiply(new BigDecimal(watch ? "0.95" : "0.97"))) >= 0,
             RANGE_SOURCE, window.endedAt());
     }
 
@@ -124,17 +134,28 @@ final class JonggaPrecloseStrategy {
             MINUTE_SOURCE, window.endedAt());
     }
 
-    private static ConditionCheck continuationCheck(Window window, boolean relaxed) {
-        String criterion = relaxed
-            ? "완화 기준 · 20분 첫 종가 대비 마지막 종가 등락률 -0.5% 이상 및 최근 5분 평균 거래량이 이전 15분 이상"
-            : "20분 첫 종가 대비 마지막 종가 0.3% 이상 상승 및 최근 5분 평균 거래량이 이전 15분 이상";
+    private static ConditionCheck continuationCheck(Window window, Profile profile) {
+        String criterion = switch (profile) {
+            case STRICT -> "20분 첫 종가 대비 마지막 종가 0.3% 이상 상승 및 최근 5분 평균 거래량이 이전 15분 이상";
+            case RELAXED -> "완화 기준 · 20분 첫 종가 대비 마지막 종가 등락률 -0.5% 이상 및 최근 5분 평균 거래량이 이전 15분 이상";
+            case WATCH -> "관찰 기준 · 20분 등락률 -0.5% 이상, 최근 5분 평균 거래량은 이전 15분의 0.9배 이상";
+        };
         if (window == null) return check("technical.1", criterion, null, false, MINUTE_SOURCE, null);
-        BigDecimal minimum = new BigDecimal(relaxed ? "0.995" : "1.003");
+        BigDecimal minimum = new BigDecimal(profile == Profile.STRICT ? "1.003" : "0.995");
+        BigDecimal minimumVolume = profile == Profile.WATCH ? window.previousVolume().multiply(new BigDecimal("0.90")) : window.previousVolume();
         boolean holdsMomentum = decimal(window.lastClose()).compareTo(decimal(window.firstClose()).multiply(minimum)) >= 0;
         return check("technical.1", criterion,
             format("종가 변화 %+.2f%% · 평균 거래량 %.2f배",
                 ((double) window.lastClose() / window.firstClose() - 1) * 100, volumeRatio(window)),
-            holdsMomentum && window.relativeRecentVolume().compareTo(window.previousVolume()) >= 0,
+            holdsMomentum && window.relativeRecentVolume().compareTo(minimumVolume) >= 0,
+            MINUTE_SOURCE, window.endedAt());
+    }
+
+    private static ConditionCheck lateReboundCheck(Window window) {
+        String criterion = "관찰 기준 · 최근 5개 완료 분봉의 첫 종가 대비 마지막 종가 0.1% 이상 상승";
+        if (window == null) return check("technical.5", criterion, null, false, MINUTE_SOURCE, null);
+        return check("technical.5", criterion, format("%+.2f%%", ((double) window.lastClose() / window.recentFirstClose() - 1) * 100),
+            decimal(window.lastClose()).compareTo(decimal(window.recentFirstClose()).multiply(new BigDecimal("1.001"))) >= 0,
             MINUTE_SOURCE, window.endedAt());
     }
 
@@ -186,7 +207,7 @@ final class JonggaPrecloseStrategy {
             if (i < 15) previousVolume = previousVolume.add(volume);
             else recentVolume = recentVolume.add(volume);
         }
-        return new Window(cutoff, indexed.get(start).close(), indexed.get(cutoff.minusSeconds(120)).close(),
+        return new Window(cutoff, indexed.get(start).close(), indexed.get(cutoff.minusSeconds(300)).close(), indexed.get(cutoff.minusSeconds(120)).close(),
             indexed.get(cutoff.minusSeconds(60)).close(), highestClose, previousVolume, recentVolume, priceVolume);
     }
 

@@ -8,6 +8,8 @@ import com.bitman.justbuy.dto.condition.ConditionSignalDto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -25,13 +27,14 @@ class MainConditionServiceTest {
     @Mock ShortTermRealtimeScanner shortTermRealtimeScanner;
     @Mock JonggaV2SearchService jonggaV2SearchService;
 
-    @Test
-    void closingReplayAppearsOnTheCardWithoutProducingAlertsOrCaptureTimestamps() {
+    @ParameterizedTest
+    @CsvSource({"CLOSING_PRECLOSE_REPLAY, 마감 전 완화 후보", "CLOSING_PRECLOSE_PARTIAL, 마감 전 관찰 후보"})
+    void closingReviewRowsAppearOnTheCardWithoutProducingAlertsOrCaptureTimestamps(String sourceStatus, String signalStatus) {
         var preclose = mock(JonggaPrecloseScanner.class);
         var row = new ConditionSignalDto("closingBet", "JONGGA_V2", 1, "KH바텍", "060720", "17,140", "-", "-", "-",
-            "+5.28%", "마감 전 완화 후보", 60, 0, 60, "저장 분봉 재검증", List.of(), List.of(), "-", null);
+            "+5.28%", signalStatus, 60, 0, 60, "검출 근거", List.of(), List.of(), "-", null);
         when(preclose.section()).thenReturn(Optional.of(new ConditionSectionResponse("closingBet", "closing-bet",
-            "종가매매", "JONGGA_V2", "/api/conditions/closing-bet", "2026-12-01T15:16:00+09:00", "CLOSING_PRECLOSE_REPLAY", List.of(row))));
+            "종가매매", "JONGGA_V2", "/api/conditions/closing-bet", "2026-12-01T15:16:00+09:00", sourceStatus, List.of(row))));
         var service = new MainConditionService(conditionSearchPipeline);
         service.configureJonggaPreclose(preclose);
 

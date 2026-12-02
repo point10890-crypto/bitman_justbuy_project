@@ -129,7 +129,7 @@ public class MainConditionService {
         allSignals.addAll(swing.signals());
         allSignals.addAll(leaders.signals());
         allSignals.addAll(themes.signals());
-        if (!JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) allSignals.addAll(closingBet.signals());
+        allSignals.addAll(publishedClosingSignals(closingBet));
         ConditionSectionResponse alerts = alertsSection(allSignals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
 
         return MainConditionResponse.full(
@@ -320,7 +320,7 @@ public class MainConditionService {
             signals.addAll(swing.signals());
             signals.addAll(leaders.signals());
             signals.addAll(themes.signals());
-            if (!JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) signals.addAll(closingBet.signals());
+            signals.addAll(publishedClosingSignals(closingBet));
             return alertsSection(signals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
         }
 
@@ -450,6 +450,11 @@ public class MainConditionService {
         );
     }
 
+    private static List<ConditionSignalDto> publishedClosingSignals(ConditionSectionResponse closingBet) {
+        if (JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) return List.of();
+        return closingBet.signals().stream().filter(signal -> !JonggaPrecloseScanner.WATCH_CANDIDATE.equals(signal.status())).toList();
+    }
+
     private ConditionCaptureTimesResponse captureTimesResponse(String endpoint,
                                                               String sourceStatus,
                                                               List<ConditionSectionResponse> sections) {
@@ -457,6 +462,7 @@ public class MainConditionService {
         for (ConditionSectionResponse section : sections) {
             if (section == null || section.signals() == null || JonggaPrecloseScanner.REPLAY.equals(section.sourceStatus())) continue;
             for (ConditionSignalDto signal : section.signals()) {
+                if (JonggaPrecloseScanner.WATCH_CANDIDATE.equals(signal.status())) continue;
                 String capturedAt = normalizeDisplay(signal.capturedAt(), section.asOf());
                 captures.add(new ConditionCaptureTimeDto(
                     section.key(),

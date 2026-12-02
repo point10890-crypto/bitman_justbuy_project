@@ -125,6 +125,7 @@ class JonggaPrecloseScannerTest {
         });
         assertThat(saved().strictMatchCount()).isZero();
         assertThat(saved().relaxedMatchCount()).isEqualTo(1);
+        assertThat(saved().watchMatchCount()).isNull();
         assertThat(scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow().signals()).isEqualTo(section.signals());
 
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
@@ -136,6 +137,7 @@ class JonggaPrecloseScannerTest {
         assertThat(scanner.section().orElseThrow().signals()).extracting(ConditionSignalDto::stockCode).containsExactly("005930");
         assertThat(saved().strictMatchCount()).isEqualTo(1);
         assertThat(saved().relaxedMatchCount()).isNull();
+        assertThat(saved().watchMatchCount()).isNull();
     }
 
     @Test
@@ -197,6 +199,45 @@ class JonggaPrecloseScannerTest {
         assertThat(Files.readString(file)).isEqualTo(frozen);
         assertThat(scanner(Instant.parse("2026-12-01T09:00:00Z")).section()).isEmpty();
         verifyNoInteractions(kis, source);
+    }
+
+    @Test
+    void displaysWatchOnlyAfterStrictAndRelaxedHaveNoMatchesAndCanRecheckV2() throws Exception {
+        String code = "009150";
+        var observed = new JonggaPrecloseKisSource.Observation(JonggaPrecloseStrategyTest.samsungElectroFacts(
+            SCAN_AT.truncatedTo(java.time.temporal.ChronoUnit.MINUTES)), SCAN_AT, SCAN_AT);
+        when(source.load(eq(code), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observed));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(row("삼성전기", code, "5.31")), SCAN_AT, true));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        assertThat(scanner.section().orElseThrow().signals()).singleElement().satisfies(signal -> {
+            assertThat(signal.stockCode()).isEqualTo(code);
+            assertThat(signal.status()).isEqualTo("마감 전 관찰 후보");
+            assertThat(signal.currentPrice()).isEqualTo("-");
+            assertThat(signal.capturedAt()).isNull();
+        });
+        assertThat(saved().strictMatchCount()).isZero();
+        assertThat(saved().relaxedMatchCount()).isZero();
+        assertThat(saved().watchMatchCount()).isEqualTo(1);
+
+        var file = data.resolve("jongga-preclose").resolve("2026-11-30").resolve(SCAN_AT.toEpochMilli() + ".json");
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var frozen = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(file.toFile());
+        frozen.put("strategy", "KRX_PRECLOSE_V2").put("status", "CLOSING_PRECLOSE_PARTIAL").putArray("signals");
+        frozen.remove("watchMatchCount");
+        Files.writeString(file, frozen.toString());
+        var replay = scanner(Instant.parse("2026-11-30T08:00:00Z")).section().orElseThrow();
+        assertThat(replay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_REPLAY");
+        assertThat(replay.signals()).singleElement().satisfies(signal -> {
+            assertThat(signal.stockCode()).isEqualTo(code);
+            assertThat(signal.status()).isEqualTo("마감 전 관찰 후보");
+            assertThat(signal.capturePrice()).isEqualTo("990,000");
+            assertThat(signal.capturedAt()).isNull();
+        });
+        assertThat(Files.readString(file)).isEqualTo(frozen.toString());
     }
 
     @Test

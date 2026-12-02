@@ -74,6 +74,7 @@ final class JonggaPrecloseSnapshotStore {
             var value = mapper.readValue(source.toFile(), JonggaPrecloseScanner.Snapshot.class);
             if (value.schemaVersion() != JonggaPrecloseScanner.SCHEMA_VERSION
                 || !(JonggaPrecloseScanner.STRATEGY_VERSION.equals(value.strategy())
+                    || JonggaPrecloseScanner.RELAXED_STRATEGY_VERSION.equals(value.strategy())
                     || JonggaPrecloseScanner.LEGACY_STRATEGY_VERSION.equals(value.strategy()))
                 || !day.equals(value.date()) || value.minuteCutoff() == null || value.publishedAt() == null
                 || value.minuteCutoff().isAfter(value.publishedAt())
