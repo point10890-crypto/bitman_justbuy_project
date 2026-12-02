@@ -19,6 +19,7 @@ import java.util.Objects;
 final class JonggaPrecloseStrategy {
     static final String RELAXED_STRENGTH_HOLD = "RELAXED_STRENGTH_HOLD";
     static final String LATE_REBOUND_WATCH = "LATE_REBOUND_WATCH";
+    static final String RANKED_REFERENCE = "RANKED_REFERENCE";
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final LocalTime CONTINUOUS_OPEN = LocalTime.of(9, 0);
     private static final LocalTime CONTINUOUS_END = LocalTime.of(15, 20);
@@ -41,7 +42,7 @@ final class JonggaPrecloseStrategy {
         }
     }
 
-    enum Profile { STRICT, RELAXED, WATCH }
+    enum Profile { STRICT, RELAXED, WATCH, RANK }
 
     private record Window(Instant endedAt, long firstClose, long recentFirstClose, long nextToLastClose, long lastClose, long highestClose,
                           BigDecimal previousVolume, BigDecimal recentVolume, BigDecimal priceVolume) {
@@ -79,7 +80,8 @@ final class JonggaPrecloseStrategy {
         ConditionCheck change = check("technical.3", "전일 종가 대비 당일 상승률 3~12%",
             cutoff != null && Double.isFinite(dayChangePct) ? format("%+.2f%%", dayChangePct) : null,
             inGainBand(dayChangePct), QUOTE_SOURCE, decisionAt);
-        ConditionCheck range = rangeCheck(facts, window, profile == Profile.WATCH);
+        boolean watchRules = profile == Profile.WATCH || profile == Profile.RANK;
+        ConditionCheck range = rangeCheck(facts, window, watchRules);
         ConditionCheck weightedMean = meanCheck(window);
         ConditionCheck continuation = continuationCheck(window, profile);
         var sharedChecks = List.of(liquidity, change, range, weightedMean);
@@ -87,7 +89,12 @@ final class JonggaPrecloseStrategy {
         if (profile != Profile.STRICT) {
             var checks = new ArrayList<>(sharedChecks);
             checks.add(continuation);
-            if (profile == Profile.WATCH) checks.add(lateReboundCheck(window));
+            if (watchRules) checks.add(lateReboundCheck(window));
+            if (profile == Profile.RANK) {
+                if (checks.stream().anyMatch(check -> "UNKNOWN".equals(check.status()))) return judgement(List.of(), 0, checks);
+                int passes = (int) checks.stream().filter(JonggaPrecloseStrategy::passed).count();
+                return judgement(List.of(RANKED_REFERENCE), 20 + (passesShared ? 10 : 0) + passes, checks);
+            }
             boolean eligible = checks.stream().allMatch(JonggaPrecloseStrategy::passed);
             String setup = profile == Profile.WATCH ? LATE_REBOUND_WATCH : RELAXED_STRENGTH_HOLD;
             int score = profile == Profile.WATCH ? 50 : 60;
@@ -138,11 +145,12 @@ final class JonggaPrecloseStrategy {
         String criterion = switch (profile) {
             case STRICT -> "20분 첫 종가 대비 마지막 종가 0.3% 이상 상승 및 최근 5분 평균 거래량이 이전 15분 이상";
             case RELAXED -> "완화 기준 · 20분 첫 종가 대비 마지막 종가 등락률 -0.5% 이상 및 최근 5분 평균 거래량이 이전 15분 이상";
-            case WATCH -> "관찰 기준 · 20분 등락률 -0.5% 이상, 최근 5분 평균 거래량은 이전 15분의 0.9배 이상";
+            case WATCH, RANK -> "관찰 기준 · 20분 등락률 -0.5% 이상, 최근 5분 평균 거래량은 이전 15분의 0.9배 이상";
         };
         if (window == null) return check("technical.1", criterion, null, false, MINUTE_SOURCE, null);
         BigDecimal minimum = new BigDecimal(profile == Profile.STRICT ? "1.003" : "0.995");
-        BigDecimal minimumVolume = profile == Profile.WATCH ? window.previousVolume().multiply(new BigDecimal("0.90")) : window.previousVolume();
+        BigDecimal minimumVolume = profile == Profile.WATCH || profile == Profile.RANK
+            ? window.previousVolume().multiply(new BigDecimal("0.90")) : window.previousVolume();
         boolean holdsMomentum = decimal(window.lastClose()).compareTo(decimal(window.firstClose()).multiply(minimum)) >= 0;
         return check("technical.1", criterion,
             format("종가 변화 %+.2f%% · 평균 거래량 %.2f배",

@@ -73,8 +73,8 @@ class JonggaPrecloseScannerTest {
         verify(source).load(eq("028050"), eq(SCAN_AT), anyLong());
         verify(source).load(eq("100000"), eq(SCAN_AT), anyLong());
         var saved = saved();
-        assertThat(saved.candidateCount()).isEqualTo(28);
-        assertThat(saved.consideredCount()).isEqualTo(28);
+        assertThat(saved.candidateCount()).isEqualTo(32);
+        assertThat(saved.consideredCount()).isEqualTo(32);
         assertThat(saved.rankingCoverage()).hasSize(4);
         assertThat(saved.assessments()).anyMatch(a -> a.stockCode().equals("028050")
             && a.rankingSource().equals("FOREIGN_NET_BUY") && a.rankingFetchedAt().equals(foreignAt));
@@ -105,7 +105,7 @@ class JonggaPrecloseScannerTest {
     }
 
     @Test
-    void publishesVerifiedRelaxedRowsOnlyWhenStrictCandidatesAreAbsent() {
+    void usesVerifiedRelaxedRowsToFillSlotsAfterStrictCandidates() {
         var strict = row("삼성전자", "005930", "6");
         var relaxed = row("KH바텍", "060720", "5.28");
         var unknown = row("분봉 미확인", "005380", "6");
@@ -125,7 +125,7 @@ class JonggaPrecloseScannerTest {
         });
         assertThat(saved().strictMatchCount()).isZero();
         assertThat(saved().relaxedMatchCount()).isEqualTo(1);
-        assertThat(saved().watchMatchCount()).isNull();
+        assertThat(saved().watchMatchCount()).isZero();
         assertThat(scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow().signals()).isEqualTo(section.signals());
 
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
@@ -134,10 +134,11 @@ class JonggaPrecloseScannerTest {
 
         scanner.scanNow();
 
-        assertThat(scanner.section().orElseThrow().signals()).extracting(ConditionSignalDto::stockCode).containsExactly("005930");
+        assertThat(scanner.section().orElseThrow().signals()).extracting(ConditionSignalDto::stockCode)
+            .containsExactly("005930", "060720");
         assertThat(saved().strictMatchCount()).isEqualTo(1);
-        assertThat(saved().relaxedMatchCount()).isNull();
-        assertThat(saved().watchMatchCount()).isNull();
+        assertThat(saved().relaxedMatchCount()).isEqualTo(1);
+        assertThat(saved().watchMatchCount()).isZero();
     }
 
     @Test
@@ -241,9 +242,48 @@ class JonggaPrecloseScannerTest {
     }
 
     @Test
+    void fillsThreeSlotsWithDeduplicatedMeasuredRowsAndPreservesTierPriorityInReplay() throws Exception {
+        var samsung = row("삼성전기", "009150", "5.31");
+        var newPower = row("뉴파워프라즈마", "144960", "5.90");
+        var hpsp = row("HPSP", "403870", "4.92");
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(hpsp, newPower, samsung, row("분봉 미확인", "005380", "8")), SCAN_AT, true));
+        when(kis.fetchForeignNetBuyRankingSnapshot(eq(40), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(samsung, newPower), SCAN_AT, true));
+        Instant cutoff = SCAN_AT.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        when(source.load(eq("009150"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(
+            new JonggaPrecloseKisSource.Observation(JonggaPrecloseStrategyTest.samsungElectroFacts(cutoff), SCAN_AT, SCAN_AT)));
+        when(source.load(eq("144960"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(rankObservation("144960", cutoff)));
+        when(source.load(eq("403870"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(rankObservation("403870", cutoff)));
+        var scanner = scanner(SCAN_AT);
+
+        scanner.scanNow();
+
+        var live = scanner.section().orElseThrow();
+        assertThat(live.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("009150", "144960", "403870");
+        assertThat(live.signals()).extracting(ConditionSignalDto::status)
+            .containsExactly("마감 전 관찰 후보", "마감 전 순위 후보", "마감 전 순위 후보");
+        assertThat(live.signals().get(1).conditionChecks()).anyMatch(check -> "FAIL".equals(check.status()));
+
+        var file = data.resolve("jongga-preclose").resolve("2026-11-30").resolve(SCAN_AT.toEpochMilli() + ".json");
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var frozen = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(file.toFile());
+        frozen.put("strategy", "KRX_PRECLOSE_V2").putArray("signals");
+        frozen.remove("watchMatchCount");
+        frozen.remove("rankMatchCount");
+        Files.writeString(file, frozen.toString());
+        var replay = scanner(Instant.parse("2026-11-30T08:00:00Z")).section().orElseThrow();
+        assertThat(replay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_REPLAY");
+        assertThat(replay.signals()).extracting(ConditionSignalDto::stockCode, ConditionSignalDto::status, ConditionSignalDto::capturePrice)
+            .containsExactlyElementsOf(live.signals().stream().map(row ->
+                org.assertj.core.groups.Tuple.tuple(row.stockCode(), row.status(), row.capturePrice())).toList());
+        assertThat(Files.readString(file)).isEqualTo(frozen.toString());
+    }
+
+    @Test
     void separatesVerifiedZeroFromUnavailableAndDoesNotScanInTheAuction() {
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(
-            new KisApiService.SourceBatch<>(List.of(row("과열", "005930", "19")), SCAN_AT, true));
+            new KisApiService.SourceBatch<>(List.of(), SCAN_AT, true));
         var scanner = scanner(SCAN_AT);
         scanner.scanNow();
         assertThat(scanner.section().orElseThrow().sourceStatus()).isEqualTo("CLOSING_PRECLOSE_EMPTY");
@@ -298,8 +338,9 @@ class JonggaPrecloseScannerTest {
         var result = scanner.section().orElseThrow();
         assertThat(result.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
         assertThat(result.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("000660");
-        assertThat(saved().assessments()).extracting(JonggaPrecloseScanner.Assessment::stockCode).containsExactly("000660");
-        verify(source).load(anyString(), eq(SCAN_AT), anyLong());
+        assertThat(saved().assessments()).extracting(JonggaPrecloseScanner.Assessment::stockCode, JonggaPrecloseScanner.Assessment::dayChangePct)
+            .containsExactly(org.assertj.core.groups.Tuple.tuple("000660", 6.0), org.assertj.core.groups.Tuple.tuple("005930", 13.0));
+        verify(source, times(2)).load(anyString(), eq(SCAN_AT), anyLong());
     }
 
     @Test
@@ -319,7 +360,7 @@ class JonggaPrecloseScannerTest {
         assertThat(snapshot.status()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
         assertThat(snapshot.candidateCount()).isEqualTo(38);
         assertThat(snapshot.consideredCount()).isEqualTo(32);
-        assertThat(snapshot.signals()).isEmpty();
+        assertThat(snapshot.signals()).hasSize(3).allMatch(signal -> "마감 전 순위 후보".equals(signal.status()));
         verify(source, times(32)).load(anyString(), eq(SCAN_AT), anyLong());
     }
 
@@ -345,6 +386,22 @@ class JonggaPrecloseScannerTest {
         var cutoff = SCAN_AT.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
         var facts = new JonggaPrecloseStrategy.Facts(16030, 17460, 46_274_180_120L, 17600L,
             JonggaPrecloseStrategyTest.khVatecMinutes(cutoff));
+        return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
+    }
+
+    private static JonggaPrecloseKisSource.Observation rankObservation(String code, Instant cutoff) {
+        // KIS completed bars 14:56–15:15 in the 2026-12-02 production snapshot.
+        boolean newPower = "144960".equals(code);
+        long[] closes = newPower ? new long[]{10840,10820,10840,10830,10790,10770,10740,10720,10720,10780,
+            10760,10780,10780,10770,10790,10790,10790,10780,10760,10780} : new long[]{43800,43800,43900,43850,43750,
+            43600,43600,43650,43650,43700,43650,43600,43650,43650,43600,43775,43700,43700,43750,43700};
+        long[] volumes = newPower ? new long[]{2694,576,1484,409,5194,2498,9090,1377,2716,793,235,1060,3283,1518,609,
+            1667,581,963,2603,2186} : new long[]{4728,1975,3089,4379,14308,13853,6411,5142,9793,2995,2376,2179,5905,3500,10718,
+            2623,3705,2886,3015,5139};
+        var minutes = IntStream.range(0, 20).mapToObj(i -> new JonggaPrecloseStrategy.Minute(
+            cutoff.minusSeconds((20L - i) * 60), closes[i], volumes[i])).toList();
+        var facts = newPower ? new JonggaPrecloseStrategy.Facts(10470,11200,12_973_245_145L,14750L,minutes)
+            : new JonggaPrecloseStrategy.Facts(43000,45950,133_547_600_525L,43850L,minutes);
         return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
     }
 

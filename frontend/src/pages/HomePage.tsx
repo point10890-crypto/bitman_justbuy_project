@@ -23,6 +23,8 @@ type Section = {
   rows: Array<{ name: string; a: string; b: string; c: string; code?: string; summary?: string; captureTime?: string; signal?: ConditionSignal }>
 }
 
+const CANDIDATE_LIMIT = 3
+
 const sections: Section[] = [
   {
     id: 'short-term',
@@ -107,11 +109,12 @@ function rowsFromCondition(section: ConditionSectionResponse | undefined, fallba
   if (!section.signals?.length) return []
   const engine = isEngineSection(section)
   const riskPrices = !engine && !preclose && usesRiskPriceColumns(section)
-  return section.signals.slice(0, 3).map(signal => ({
+  return section.signals.slice(0, CANDIDATE_LIMIT).map(signal => ({
     name: signal.stockName,
     signal,
     relaxed: section.slug === 'closing-bet' && signal.status === '마감 전 완화 후보',
     watch: section.slug === 'closing-bet' && signal.status === '마감 전 관찰 후보',
+    ranking: section.slug === 'closing-bet' && signal.status === '마감 전 순위 후보',
     code: signal.stockCode,
     a: signal.capturePrice || (preclose ? '-' : signal.currentPrice || '-'),
     b: (riskPrices ? signal.highPrice : signal.currentPrice) || '-',
@@ -136,6 +139,7 @@ const PRECLOSE_OBSERVATION_COLUMNS = ['종목명', '당시 관측가', '현재�
 const PRECLOSE_REPLAY_STATUS = 'CLOSING_PRECLOSE_REPLAY'
 const PRECLOSE_REPLAY_ORIGINAL_STATUSES = new Set(['CLOSING_PRECLOSE_EMPTY', 'CLOSING_PRECLOSE_LAST_EMPTY', 'CLOSING_PRECLOSE_PARTIAL'])
 const PRECLOSE_WATCH_MESSAGE = '관찰 후보는 별도 관찰 기준을 충족한 종목이며, 기존 종가매매 기준의 후보와 다를 수 있습니다.'
+const PRECLOSE_RANKING_MESSAGE = '조건을 충족한 후보가 3개 미만이면, 남은 자리에 KIS 순위 후보를 표시합니다.'
 const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string }>([
   ['CLOSING_PRECLOSE', { label: '장마감 전 포착' }],
   ['CLOSING_PRECLOSE_EMPTY', { label: '장마감 전 포착 0건', message: '확인한 범위에 장마감 전 조건을 충족한 종목이 없습니다.' }],
@@ -454,15 +458,17 @@ export default function HomePage() {
     const closingArchive = section.id === 'closing-bet' && (sourceStatus === 'PRECOMPUTED' || sourceStatus === 'STALE_CACHE')
     const latestAnalysis = preclose ? null : latestAnalysisPresentation(apiSection)
     const rows = rowsFromCondition(apiSection, section.rows, !!preclose)
-    const watchOnly = !!preclose && rows.length > 0 && rows.every(row => row.watch)
-    const observationOnly = precloseReplay || watchOnly
-    const precloseLabel = watchOnly && !precloseReplay ? '마감 전 관찰 후보' : preclose?.label
+    const hasWatch = rows.some(row => row.watch)
+    const hasRanking = rows.some(row => row.ranking)
+    const referenceOnly = !!preclose && rows.length > 0 && rows.every(row => row.watch || row.ranking)
+    const precloseLabel = referenceOnly && !precloseReplay
+      ? `마감 전 ${hasWatch && hasRanking ? '관찰·순위' : hasWatch ? '관찰' : '순위'} 후보`
+      : preclose?.label
     const latestAnalysisMessage = preclose?.message ?? (isEngineSection(apiSection) && rows.length === 0
       ? engineEmptyMessage(section.id) : latestAnalysis?.message)
-    const watchMessage = rows.some(row => row.watch) ? PRECLOSE_WATCH_MESSAGE : ''
     const observedChange = (section.id === 'short-term' && sourceStatus === 'REALTIME_SCAN')
       || (section.id === 'leaders' && sourceStatus === 'LEADER_SCAN')
-    const columns = observationOnly ? PRECLOSE_OBSERVATION_COLUMNS : preclose ? PRECLOSE_COLUMNS
+    const columns = precloseReplay || referenceOnly ? PRECLOSE_OBSERVATION_COLUMNS : preclose ? PRECLOSE_COLUMNS
       : isEngineSection(apiSection) ? [...ENGINE_COLUMNS] : [...section.columns]
     if ((section.id === 'short-term' || section.id === 'leaders') && apiSection && !observedChange && !isEngineSection(apiSection)) {
       columns[3] = '목표 상승 여력'
@@ -472,7 +478,6 @@ export default function HomePage() {
       ...section,
       preclose: !!preclose,
       precloseReplay,
-      observationOnly,
       columns,
       rows,
       sourceStatus: endpointLoading === section.id ? '최신 후보 불러오는 중' : rows.length === 0 && latestAnalysis
@@ -480,7 +485,7 @@ export default function HomePage() {
           : (usesManual ? endpointStatus[section.id] : undefined) || sectionSourceStatus(apiSection)),
       asOf: apiSection?.asOf,
       asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf),
-      latestAnalysisMessage: [latestAnalysisMessage, watchMessage].filter(Boolean).join(' '),
+      latestAnalysisMessage: [latestAnalysisMessage, hasWatch && PRECLOSE_WATCH_MESSAGE, hasRanking && PRECLOSE_RANKING_MESSAGE].filter(Boolean).join(' '),
       warning: precloseReplay ? '' : sectionWarning(apiSection),
     }
   })
@@ -561,6 +566,9 @@ export default function HomePage() {
                 {!conditionsLoading && section.asOfLabel ? ` · ${section.asOfLabel} 기준` : ''}
               </span>
               {section.scheduleLabel && <em className="rank-schedule-label">{section.scheduleLabel}</em>}
+              {section.preclose && section.rows.length > 0 && section.rows.length < CANDIDATE_LIMIT && (
+                <em className="rank-schedule-label">확인된 후보 {section.rows.length}개 · 빈자리 {CANDIDATE_LIMIT - section.rows.length}개</em>
+              )}
             </div>
             <button
               className="top3-badge"
@@ -592,7 +600,10 @@ export default function HomePage() {
             <div className="rank-table-head">
               {section.columns.map(column => <span key={column}>{column}</span>)}
             </div>
-            {section.rows.map((row, index) => (
+            {section.rows.map((row, index) => {
+              const observation = section.precloseReplay || row.watch || row.ranking
+              const badge = row.ranking ? '순위 후보' : row.watch ? '관찰 후보' : row.relaxed ? '완화 기준' : ''
+              return (
               <Fragment key={`${section.id}-${row.code || row.name}`}>
               <button
                 className="rank-table-row"
@@ -607,8 +618,8 @@ export default function HomePage() {
                   <strong>{index + 1}</strong>
                   <span className="rank-name-copy">
                     <span>{locked ? maskValue(row.name) : row.name}</span>
-                    {(row.relaxed || row.watch) && <small className="rank-candidate-label">{row.watch ? '관찰 후보' : '완화 기준'}</small>}
-                    {!section.observationOnly && row.captureTime && <em>포착 {row.captureTime}</em>}
+                    {badge && <small className="rank-candidate-label">{badge}</small>}
+                    {!observation && row.captureTime && <em>포착 {row.captureTime}</em>}
                     <span className="rank-evidence-hint">검출 근거 {expandedEvidence === `${section.id}-${row.code || row.name}` ? '접기' : '펼치기'}</span>
                   </span>
                 </span>
@@ -617,10 +628,11 @@ export default function HomePage() {
                 <span data-mobile-label={section.columns[3]} className={row.c.startsWith('+') ? 'profit-text' : ''}>{locked ? maskValue(row.c) : row.c}</span>
               </button>
               {!locked && row.signal && expandedEvidence === `${section.id}-${row.code || row.name}` &&
-                <DetectionEvidence signal={row.signal} basisAt={section.observationOnly ? section.asOf : undefined}
+                <DetectionEvidence signal={row.signal} basisAt={observation ? section.asOf : undefined}
                   onAnalyze={() => section.mode && runAnalysis(`${row.name} ${section.title} 상세 분석`, section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
               </Fragment>
-            ))}
+              )
+            })}
             {section.rows.length === 0 && (
               <div className="rank-table-empty">
                 {section.latestAnalysisMessage || '조건검색 데이터가 준비되면 최신 후보가 표시됩니다.'}

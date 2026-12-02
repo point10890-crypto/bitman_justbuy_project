@@ -28,7 +28,8 @@ class MainConditionServiceTest {
     @Mock JonggaV2SearchService jonggaV2SearchService;
 
     @ParameterizedTest
-    @CsvSource({"CLOSING_PRECLOSE_REPLAY, 마감 전 완화 후보", "CLOSING_PRECLOSE_PARTIAL, 마감 전 관찰 후보"})
+    @CsvSource({"CLOSING_PRECLOSE_REPLAY, 마감 전 완화 후보", "CLOSING_PRECLOSE_PARTIAL, 마감 전 관찰 후보",
+        "CLOSING_PRECLOSE_PARTIAL, 마감 전 순위 후보"})
     void closingReviewRowsAppearOnTheCardWithoutProducingAlertsOrCaptureTimestamps(String sourceStatus, String signalStatus) {
         var preclose = mock(JonggaPrecloseScanner.class);
         var row = new ConditionSignalDto("closingBet", "JONGGA_V2", 1, "KH바텍", "060720", "17,140", "-", "-", "-",

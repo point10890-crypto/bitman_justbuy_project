@@ -39,10 +39,12 @@ import java.util.stream.Collectors;
 @ConditionalOnProperty(name = "bitman.jongga.preclose.enabled", havingValue = "true", matchIfMissing = true)
 public class JonggaPrecloseScanner {
     static final int SCHEMA_VERSION = 1;
-    static final String STRATEGY_VERSION = "KRX_PRECLOSE_V3";
+    static final String STRATEGY_VERSION = "KRX_PRECLOSE_V4";
+    static final String WATCH_STRATEGY_VERSION = "KRX_PRECLOSE_V3";
     static final String RELAXED_STRATEGY_VERSION = "KRX_PRECLOSE_V2";
     static final String LEGACY_STRATEGY_VERSION = "KRX_PRECLOSE_V1";
     static final String WATCH_CANDIDATE = "마감 전 관찰 후보";
+    static final String RANK_CANDIDATE = "마감 전 순위 후보";
     static final String POSITIVE = "CLOSING_PRECLOSE";
     static final String EMPTY = "CLOSING_PRECLOSE_EMPTY";
     static final String PARTIAL = "CLOSING_PRECLOSE_PARTIAL";
@@ -69,6 +71,7 @@ public class JonggaPrecloseScanner {
     private record Ranking(String source, KisApiService.SourceBatch<KisApiService.RankedStock> batch) {}
     private record RankedCandidate(KisApiService.RankedStock stock, double change, String source, Instant fetchedAt) {}
     private record EvaluatedSignal(Assessment assessment, JonggaPrecloseStrategy.Judgement judgement) {}
+    private record Selection(List<EvaluatedSignal> rows, int strict, Integer relaxed, Integer watch, Integer ranked) {}
     record RankingCoverage(String source, Instant fetchedAt, int rowsReceived, boolean used, boolean complete) {}
     record Assessment(String stockCode, String stockName, Double dayChangePct,
                       JonggaPrecloseKisSource.Observation observation, JonggaPrecloseStrategy.Judgement judgement,
@@ -76,7 +79,8 @@ public class JonggaPrecloseScanner {
     record Snapshot(int schemaVersion, String strategy, LocalDate date, Instant minuteCutoff, Instant rankingFetchedAt,
                     Instant publishedAt, String status, boolean rankingComplete, int rankingCount, int consideredCount,
                     List<Assessment> assessments, List<ConditionSignalDto> signals, Integer candidateCount,
-                    List<RankingCoverage> rankingCoverage, Integer strictMatchCount, Integer relaxedMatchCount, Integer watchMatchCount) {}
+                    List<RankingCoverage> rankingCoverage, Integer strictMatchCount, Integer relaxedMatchCount,
+                    Integer watchMatchCount, Integer rankMatchCount) {}
 
     private final KisApiService kis;
     private final JonggaPrecloseKisSource source;
@@ -132,19 +136,23 @@ public class JonggaPrecloseScanner {
         int turnoverRankCount = coverage.getFirst().used() ? coverage.getFirst().rowsReceived() : 0;
         if (rankingAt == null) {
             publish(new Snapshot(SCHEMA_VERSION, STRATEGY_VERSION, date, cutoff, rankingAt, cutoff, UNAVAILABLE,
-                false, 0, 0, List.of(), List.of(), 0, coverage, null, null, null));
+                false, 0, 0, List.of(), List.of(), 0, coverage, null, null, null, null));
             return;
         }
 
         List<RankedCandidate> candidates = rankedCandidates(rankings, coverage);
+        int preferredCount = (int) candidates.stream().filter(candidate -> JonggaPrecloseStrategy.inGainBand(candidate.change())).count();
         boolean rankingsComplete = coverage.stream().allMatch(RankingCoverage::complete);
-        boolean complete = rankingsComplete && candidates.size() <= EVIDENCE_LIMIT;
+        boolean complete = rankingsComplete && preferredCount <= EVIDENCE_LIMIT;
         List<Assessment> assessments = new ArrayList<>();
-        for (var candidate : candidates.subList(0, Math.min(candidates.size(), EVIDENCE_LIMIT))) {
+        int measuredForRanking = 0;
+        for (int i = 0; i < Math.min(candidates.size(), EVIDENCE_LIMIT); i++) {
+            if (i >= preferredCount && measuredForRanking >= DISPLAY_LIMIT) break;
             if (System.nanoTime() >= deadline || !inScanWindow(clock.instant(), date)) {
                 complete = false;
                 break;
             }
+            var candidate = candidates.get(i);
             var row = candidate.stock();
             var observation = source.load(row.code(), cutoff, deadline).orElse(null);
             if (!usable(observation, cutoff, clock.instant(), date)) {
@@ -155,32 +163,23 @@ public class JonggaPrecloseScanner {
             }
             var judgement = JonggaPrecloseStrategy.evaluate(observation.facts(), candidate.change(), cutoff);
             complete &= judgement.complete();
+            if (JonggaPrecloseStrategy.evaluate(observation.facts(), candidate.change(), cutoff, JonggaPrecloseStrategy.Profile.RANK).eligible())
+                measuredForRanking++;
             assessments.add(new Assessment(row.code(), row.name(), candidate.change(), observation, judgement,
                 candidate.source(), candidate.fetchedAt()));
         }
 
-        var eligible = assessments.stream().filter(row -> row.judgement() != null && row.judgement().eligible())
-            .map(row -> new EvaluatedSignal(row, row.judgement())).toList();
-        int strictMatchCount = eligible.size();
-        Integer relaxedMatchCount = null;
-        Integer watchMatchCount = null;
-        if (eligible.isEmpty()) {
-            eligible = matches(assessments, cutoff, JonggaPrecloseStrategy.Profile.RELAXED);
-            relaxedMatchCount = eligible.size();
-        }
-        if (eligible.isEmpty()) {
-            eligible = matches(assessments, cutoff, JonggaPrecloseStrategy.Profile.WATCH);
-            watchMatchCount = eligible.size();
-        }
+        if (assessments.size() == EVIDENCE_LIMIT && candidates.size() > EVIDENCE_LIMIT && measuredForRanking < DISPLAY_LIMIT) complete = false;
+        var selected = select(assessments, cutoff);
         Instant publishedAt = clock.instant();
         if (!inScanWindow(publishedAt, date)) return;
-        List<ConditionSignalDto> signals = signals(eligible, cutoff, publishedAt, false);
+        List<ConditionSignalDto> signals = signals(selected.rows(), cutoff, publishedAt, false);
         boolean anyMeasured = assessments.stream().anyMatch(row -> row.judgement() != null);
         String status = complete ? (signals.isEmpty() ? EMPTY : POSITIVE)
             : (!signals.isEmpty() || anyMeasured ? PARTIAL : UNAVAILABLE);
         publish(new Snapshot(SCHEMA_VERSION, STRATEGY_VERSION, date, cutoff, rankingAt, publishedAt, status,
             rankingsComplete, turnoverRankCount, assessments.size(), List.copyOf(assessments), List.copyOf(signals),
-            candidates.size(), coverage, strictMatchCount, relaxedMatchCount, watchMatchCount));
+            Math.max(preferredCount, assessments.size()), coverage, selected.strict(), selected.relaxed(), selected.watch(), selected.ranked()));
     }
 
     private RankingCoverage coverage(Ranking ranking, Instant cutoff, LocalDate date) {
@@ -210,7 +209,7 @@ public class JonggaPrecloseScanner {
                     fresh.fetchedAt().isAfter(previous.fetchedAt()) ? fresh : previous);
             }
         }
-        return unique.values().stream().filter(candidate -> JonggaPrecloseStrategy.inGainBand(candidate.change())).toList();
+        return unique.values().stream().sorted(Comparator.comparing(candidate -> !JonggaPrecloseStrategy.inGainBand(candidate.change()))).toList();
     }
 
     Optional<ConditionSectionResponse> section() {
@@ -253,8 +252,10 @@ public class JonggaPrecloseScanner {
         var assessments = view.assessments();
         boolean legacy = LEGACY_STRATEGY_VERSION.equals(view.strategy());
         boolean relaxedVersion = RELAXED_STRATEGY_VERSION.equals(view.strategy());
-        if (!(legacy || relaxedVersion) || !view.signals().isEmpty()
+        boolean watchVersion = WATCH_STRATEGY_VERSION.equals(view.strategy());
+        if (!(legacy || relaxedVersion || watchVersion) || !view.signals().isEmpty()
             || relaxedVersion && (!Integer.valueOf(0).equals(view.strictMatchCount()) || !Integer.valueOf(0).equals(view.relaxedMatchCount()))
+            || watchVersion && !Integer.valueOf(0).equals(view.watchMatchCount())
             || !(EMPTY.equals(view.status()) || PARTIAL.equals(view.status()))
             || !inScanWindow(cutoff, view.date()) || !inScanWindow(view.publishedAt(), view.date())
             || !FINAL_SCAN.equals(cutoff.atZone(KST).toLocalTime().truncatedTo(ChronoUnit.MINUTES))
@@ -273,8 +274,26 @@ public class JonggaPrecloseScanner {
                 || !usable(row.observation(), cutoff, view.publishedAt(), view.date())) continue;
             verified.putIfAbsent(row.stockCode(), row);
         }
-        var profile = legacy ? JonggaPrecloseStrategy.Profile.RELAXED : JonggaPrecloseStrategy.Profile.WATCH;
-        return signals(matches(List.copyOf(verified.values()), cutoff, profile), cutoff, view.publishedAt(), true);
+        return signals(select(List.copyOf(verified.values()), cutoff).rows(), cutoff, view.publishedAt(), true);
+    }
+
+    private static Selection select(List<Assessment> assessments, Instant cutoff) {
+        var selected = new LinkedHashMap<String, EvaluatedSignal>();
+        for (var row : assessments) if (row.judgement() != null && row.judgement().eligible())
+            selected.putIfAbsent(row.stockCode(), new EvaluatedSignal(row, row.judgement()));
+        int strict = selected.size();
+        Integer relaxed = fill(selected, assessments, cutoff, JonggaPrecloseStrategy.Profile.RELAXED);
+        Integer watch = fill(selected, assessments, cutoff, JonggaPrecloseStrategy.Profile.WATCH);
+        Integer ranked = fill(selected, assessments, cutoff, JonggaPrecloseStrategy.Profile.RANK);
+        return new Selection(List.copyOf(selected.values()), strict, relaxed, watch, ranked);
+    }
+
+    private static Integer fill(LinkedHashMap<String, EvaluatedSignal> selected, List<Assessment> assessments,
+                                Instant cutoff, JonggaPrecloseStrategy.Profile profile) {
+        if (selected.size() >= DISPLAY_LIMIT) return null;
+        int before = selected.size();
+        for (var candidate : matches(assessments, cutoff, profile)) selected.putIfAbsent(candidate.assessment().stockCode(), candidate);
+        return selected.size() - before;
     }
 
     private static List<EvaluatedSignal> matches(List<Assessment> assessments, Instant cutoff, JonggaPrecloseStrategy.Profile profile) {
@@ -322,8 +341,9 @@ public class JonggaPrecloseScanner {
         var observation = row.observation();
         var judgement = matched.judgement();
         boolean watch = judgement.setups().contains(JonggaPrecloseStrategy.LATE_REBOUND_WATCH);
-        boolean referenceOnly = replay || watch;
-        String status = watch ? WATCH_CANDIDATE
+        boolean rankCandidate = judgement.setups().contains(JonggaPrecloseStrategy.RANKED_REFERENCE);
+        boolean referenceOnly = replay || watch || rankCandidate;
+        String status = rankCandidate ? RANK_CANDIDATE : watch ? WATCH_CANDIDATE
             : judgement.setups().contains(JonggaPrecloseStrategy.RELAXED_STRENGTH_HOLD) ? "마감 전 완화 후보" : "마감 전 포착";
         String price = String.format(Locale.KOREA, "%,d", lastClose(row, cutoff));
         var checks = judgement.checks().stream().map(check -> evidenceTime(check, row)).toList();
@@ -331,6 +351,7 @@ public class JonggaPrecloseScanner {
             case "CONFIRMED_20D_BREAKOUT" -> "20거래일 고점 돌파";
             case JonggaPrecloseStrategy.RELAXED_STRENGTH_HOLD -> "완화 기준 · 마감 강세 유지";
             case JonggaPrecloseStrategy.LATE_REBOUND_WATCH -> "관찰 후보 · 고가권에서 막판 반등";
+            case JonggaPrecloseStrategy.RANKED_REFERENCE -> "순위 후보 · 검증된 종목의 관찰 기준 충족도와 고가 근접도";
             default -> "마감 전 강세 지속";
         }).toList();
         var evidence = new ArrayList<>(judgement.evidence());

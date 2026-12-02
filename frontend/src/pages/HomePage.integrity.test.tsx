@@ -195,6 +195,54 @@ it.each(['CLOSING_PRECLOSE', 'CLOSING_PRECLOSE_LAST', 'CLOSING_PRECLOSE_PARTIAL'
   expect(evidence.queryByText(/포착/)).toBeNull()
 })
 
+it.each([
+  ['CLOSING_PRECLOSE_LAST', true, '장마감 전 마지막 포착', '포착가'],
+  ['CLOSING_PRECLOSE_LAST', false, '마감 전 순위 후보', '당시 관측가'],
+  ['CLOSING_PRECLOSE_REPLAY', false, '저장 분봉 재검증', '당시 관측가'],
+])('distinguishes rank-only rows in %s with existing passes: %s', (status, hasPass, title, priceLabel) => {
+  const closing = precloseSection(status, true)
+  const asOf = '2026-10-12T15:16:37+09:00'
+  const base = closing.signals[0]
+  const ranking = { ...base, stockCode: '000660', stockName: '순위 예시 종목', status: '마감 전 순위 후보',
+    capturedAt: null, currentPrice: '-' }
+  main.sections.closingBet = { ...closing, asOf, signals: hasPass ? [base, ranking] : [ranking] }
+  main.sections.shortTerm.signals[0].status = '마감 전 순위 후보'
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  expect(card.getByText(`${title} · 오늘 15:16 기준`)).toBeTruthy()
+  expect(card.getByText(/조건을 충족한 후보가 3개 미만이면, 남은 자리에 KIS 순위 후보를 표시합니다\./)).toBeTruthy()
+  expect(card.getByText(`확인된 후보 ${hasPass ? 2 : 1}개 · 빈자리 ${hasPass ? 1 : 2}개`)).toBeTruthy()
+  const row = card.getByRole('button', { name: /순위 예시 종목/ })
+  expect(within(row).getByText('순위 후보')).toBeTruthy()
+  expect(screen.getAllByText('순위 후보')).toHaveLength(1)
+  expect(within(row).queryByText(/완화 기준|관찰 후보|포착/)).toBeNull()
+  expect(row.querySelector(`[data-mobile-label="${priceLabel}"]`)?.textContent).toBe('12,300')
+  expect(row.querySelector('[data-mobile-label="현재가"]')?.textContent).toBe('-')
+  fireEvent.click(row)
+  const rankingEvidence = within(card.getByRole('region', { name: '순위 예시 종목 검출 근거' }))
+  expect(rankingEvidence.getByText(/기준 오늘 15:16/)).toBeTruthy()
+  expect(rankingEvidence.queryByText(/포착/)).toBeNull()
+  if (hasPass) {
+    const passed = card.getByRole('button', { name: /장마감 전 검증 종목/ })
+    expect(within(passed).getByText(/포착/)).toBeTruthy()
+    fireEvent.click(passed)
+    const originalEvidence = within(card.getByRole('region', { name: '장마감 전 검증 종목 검출 근거' }))
+    expect(originalEvidence.getByText(/포착 오늘 15:11/)).toBeTruthy()
+  }
+})
+
+it.each([0, 3])('leaves the shortfall label out of the closing card with %s rows', count => {
+  const closing = precloseSection(count ? 'CLOSING_PRECLOSE_LAST' : 'CLOSING_PRECLOSE_LAST_EMPTY', true)
+  main.sections.closingBet = { ...closing, signals: Array.from({ length: count }, (_, index) => ({
+    ...closing.signals[0], stockCode: `00000${index}`, stockName: `예시 ${index}`,
+  })) }
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  expect(card.queryByText(/빈자리/)).toBeNull()
+})
+
 it('shows closing re-evaluation with the archived cutoff and the original public outcome', () => {
   const replay = precloseSection('CLOSING_PRECLOSE_REPLAY', true)
   const asOf = '2026-10-12T15:16:00+09:00'

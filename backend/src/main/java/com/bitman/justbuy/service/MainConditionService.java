@@ -452,7 +452,11 @@ public class MainConditionService {
 
     private static List<ConditionSignalDto> publishedClosingSignals(ConditionSectionResponse closingBet) {
         if (JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) return List.of();
-        return closingBet.signals().stream().filter(signal -> !JonggaPrecloseScanner.WATCH_CANDIDATE.equals(signal.status())).toList();
+        return closingBet.signals().stream().filter(signal -> !isClosingReference(signal)).toList();
+    }
+
+    private static boolean isClosingReference(ConditionSignalDto signal) {
+        return JonggaPrecloseScanner.WATCH_CANDIDATE.equals(signal.status()) || JonggaPrecloseScanner.RANK_CANDIDATE.equals(signal.status());
     }
 
     private ConditionCaptureTimesResponse captureTimesResponse(String endpoint,
@@ -462,7 +466,7 @@ public class MainConditionService {
         for (ConditionSectionResponse section : sections) {
             if (section == null || section.signals() == null || JonggaPrecloseScanner.REPLAY.equals(section.sourceStatus())) continue;
             for (ConditionSignalDto signal : section.signals()) {
-                if (JonggaPrecloseScanner.WATCH_CANDIDATE.equals(signal.status())) continue;
+                if (isClosingReference(signal)) continue;
                 String capturedAt = normalizeDisplay(signal.capturedAt(), section.asOf());
                 captures.add(new ConditionCaptureTimeDto(
                     section.key(),
