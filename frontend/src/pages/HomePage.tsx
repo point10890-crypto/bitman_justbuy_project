@@ -9,7 +9,7 @@ import { AgentMascot } from '../components/app/AgentMascot'
 import { KeywordSearchPanel } from '../components/app/KeywordSearchPanel'
 import { useSearchUpgrade } from '../hooks/useSearchUpgrade'
 import { searchKeywordStocks, type KeywordSearchResponse } from '../api/keywordSearchApi'
-import { formatConditionAsOf, isConditionDateOnly, latestAnalysisPresentation } from '../lib/conditionPresentation'
+import { formatConditionAsOf, formatKstDateKey, isConditionDateOnly, latestAnalysisPresentation } from '../lib/conditionPresentation'
 import './HomePage.css'
 
 type Section = {
@@ -136,8 +136,13 @@ const isEngineSection = (section: ConditionSectionResponse | undefined) => !!sec
 const ENGINE_COLUMNS = ['종목명', '포착가', '현재가', '포착 후']
 const PRECLOSE_COLUMNS = ['종목명', '포착가', '현재가', '당일 등락률']
 const PRECLOSE_OBSERVATION_COLUMNS = ['종목명', '당시 관측가', '현재가', '당시 등락률']
+const PRECLOSE_RETAINED_COLUMNS = ['종목명', '포착가', '당시 시세', '당시 등락률']
+const PRECLOSE_WAITING_STATUS = 'CLOSING_PRECLOSE_WAITING'
+const PRECLOSE_DELAYED_STATUS = 'CLOSING_PRECLOSE_DELAYED'
+const PRECLOSE_RETAINED_STATUS = 'CLOSING_PRECLOSE_RETAINED'
 const PRECLOSE_REPLAY_STATUS = 'CLOSING_PRECLOSE_REPLAY'
 const PRECLOSE_REPLAY_ORIGINAL_STATUSES = new Set(['CLOSING_PRECLOSE_EMPTY', 'CLOSING_PRECLOSE_LAST_EMPTY', 'CLOSING_PRECLOSE_PARTIAL'])
+const PRECLOSE_INCOMPLETE_STATUSES = new Set(['CLOSING_PRECLOSE_PARTIAL', 'CLOSING_PRECLOSE_UNAVAILABLE'])
 const PRECLOSE_WATCH_MESSAGE = '관찰 후보는 별도 관찰 기준을 충족한 종목이며, 기존 종가매매 기준의 후보와 다를 수 있습니다.'
 const PRECLOSE_RANKING_MESSAGE = '조건을 충족한 후보가 3개 미만이면, 남은 자리에 KIS 순위 후보를 표시합니다.'
 const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string }>([
@@ -147,6 +152,9 @@ const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string 
   ['CLOSING_PRECLOSE_UNAVAILABLE', { label: '장마감 전 자료 미확인', message: '필요한 자료를 확인할 수 없어 후보 표시를 보류했습니다.' }],
   ['CLOSING_PRECLOSE_LAST', { label: '장마감 전 마지막 포착' }],
   ['CLOSING_PRECLOSE_LAST_EMPTY', { label: '장마감 전 마지막 포착 0건', message: '마지막 검색에서 조건을 충족한 종목이 없습니다.' }],
+  [PRECLOSE_WAITING_STATUS, { label: '장마감 전 스캔 대기', message: '오늘 스캔 결과가 준비되면 후보를 표시합니다.' }],
+  [PRECLOSE_DELAYED_STATUS, { label: '장마감 전 스캔 지연', message: '오늘 예정된 스캔 결과를 아직 확인하지 못했습니다.' }],
+  [PRECLOSE_RETAINED_STATUS, { label: '오늘 이전 회차 후보', message: '최신 회차의 자료가 부족하거나 아직 도착하지 않았습니다. 표시된 가격과 등락률은 이전 회차 기준입니다.' }],
   [PRECLOSE_REPLAY_STATUS, { label: '저장 분봉 재검증', message: '15:16 최종 스캔의 공개 후보는 0건이었습니다. 확인된 KIS 저장 분봉만 장 마감 후 다시 판정했습니다.' }],
 ])
 
@@ -191,7 +199,8 @@ function formatKstTime(value: string | null) {
   })
 }
 
-function snapshotTime(value = '') {
+function snapshotTime(value?: string | null) {
+  if (!value) return NaN
   return Date.parse(isConditionDateOnly(value) ? `${value}T00:00:00+09:00` : value)
 }
 
@@ -444,31 +453,47 @@ export default function HomePage() {
     const manual = endpointSections[section.id]
     const mainTime = snapshotTime(mainSection?.asOf)
     const manualTime = snapshotTime(manual?.data.asOf)
+    const manualClosing = section.id === 'closing-bet' ? manual?.data : undefined
+    const mainSession = Number.isFinite(mainTime) ? formatKstDateKey(new Date(mainTime)) : ''
+    const today = formatKstDateKey(new Date(Date.now()))
+    const waitingOrDelayed = manualClosing?.sourceStatus === PRECLOSE_WAITING_STATUS || manualClosing?.sourceStatus === PRECLOSE_DELAYED_STATUS
+    const delayedAfterIncompleteRound = manualClosing?.sourceStatus === PRECLOSE_DELAYED_STATUS
+      && mainSession === today && !!mainSection && mainSection.signals.length < CANDIDATE_LIMIT
+      && (PRECLOSE_INCOMPLETE_STATUSES.has(mainSection.sourceStatus) || mainSection.sourceStatus === 'CLOSING_PRECLOSE_EMPTY')
+    const pendingClosing = waitingOrDelayed && manualClosing.asOf == null && manualClosing.signals.length === 0
+      && (mainSession < today || delayedAfterIncompleteRound)
+    const retainedClosing = manualClosing?.sourceStatus === PRECLOSE_RETAINED_STATUS
+      && manualClosing.signals?.length === CANDIDATE_LIMIT && Number.isFinite(manualTime)
+      && mainSection && mainSection.signals?.length < CANDIDATE_LIMIT && PRECLOSE_INCOMPLETE_STATUSES.has(mainSection.sourceStatus)
+      && mainSession === today && formatKstDateKey(new Date(manualTime)) === today
     // A replay uses the observation cutoff, which precedes the original publication in the same scan minute.
     const sameScanReplay = section.id === 'closing-bet' && manual?.data.sourceStatus === PRECLOSE_REPLAY_STATUS
       && manual.data.signals?.length > 0 && mainSection?.signals?.length === 0
       && PRECLOSE_REPLAY_ORIGINAL_STATUSES.has(mainSection.sourceStatus)
       && Math.floor(manualTime / 60_000) === Math.floor(mainTime / 60_000)
     const usesManual = !!manual && manual.feed === mainConditions
-      && (sameScanReplay || !mainSection || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
+      && (pendingClosing || retainedClosing || sameScanReplay || !mainSection
+        || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
     const apiSection = manual && usesManual ? manual.data : mainSection
     const sourceStatus = apiSection?.sourceStatus
     const preclose = section.id === 'closing-bet' && sourceStatus ? PRECLOSE_PRESENTATION.get(sourceStatus) : undefined
     const precloseReplay = section.id === 'closing-bet' && sourceStatus === PRECLOSE_REPLAY_STATUS
+    const precloseRetained = section.id === 'closing-bet' && sourceStatus === PRECLOSE_RETAINED_STATUS
     const closingArchive = section.id === 'closing-bet' && (sourceStatus === 'PRECOMPUTED' || sourceStatus === 'STALE_CACHE')
     const latestAnalysis = preclose ? null : latestAnalysisPresentation(apiSection)
     const rows = rowsFromCondition(apiSection, section.rows, !!preclose)
     const hasWatch = rows.some(row => row.watch)
     const hasRanking = rows.some(row => row.ranking)
     const referenceOnly = !!preclose && rows.length > 0 && rows.every(row => row.watch || row.ranking)
-    const precloseLabel = referenceOnly && !precloseReplay
+    const precloseLabel = precloseRetained && rows.length === CANDIDATE_LIMIT ? '오늘 이전 회차 TOP3'
+      : referenceOnly && !precloseReplay && !precloseRetained
       ? `마감 전 ${hasWatch && hasRanking ? '관찰·순위' : hasWatch ? '관찰' : '순위'} 후보`
       : preclose?.label
     const latestAnalysisMessage = preclose?.message ?? (isEngineSection(apiSection) && rows.length === 0
       ? engineEmptyMessage(section.id) : latestAnalysis?.message)
     const observedChange = (section.id === 'short-term' && sourceStatus === 'REALTIME_SCAN')
       || (section.id === 'leaders' && sourceStatus === 'LEADER_SCAN')
-    const columns = precloseReplay || referenceOnly ? PRECLOSE_OBSERVATION_COLUMNS : preclose ? PRECLOSE_COLUMNS
+    const columns = precloseReplay || referenceOnly ? PRECLOSE_OBSERVATION_COLUMNS : precloseRetained ? PRECLOSE_RETAINED_COLUMNS : preclose ? PRECLOSE_COLUMNS
       : isEngineSection(apiSection) ? [...ENGINE_COLUMNS] : [...section.columns]
     if ((section.id === 'short-term' || section.id === 'leaders') && apiSection && !observedChange && !isEngineSection(apiSection)) {
       columns[3] = '목표 상승 여력'
@@ -483,8 +508,8 @@ export default function HomePage() {
       sourceStatus: endpointLoading === section.id ? '최신 후보 불러오는 중' : rows.length === 0 && latestAnalysis
         ? latestAnalysis.label : precloseLabel ?? (closingArchive ? '종가매매 저장 결과'
           : (usesManual ? endpointStatus[section.id] : undefined) || sectionSourceStatus(apiSection)),
-      asOf: apiSection?.asOf,
-      asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf),
+      asOf: apiSection?.asOf ?? undefined,
+      asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf ?? undefined),
       latestAnalysisMessage: [latestAnalysisMessage, hasWatch && PRECLOSE_WATCH_MESSAGE, hasRanking && PRECLOSE_RANKING_MESSAGE].filter(Boolean).join(' '),
       warning: precloseReplay ? '' : sectionWarning(apiSection),
     }

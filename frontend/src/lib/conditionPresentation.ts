@@ -39,7 +39,7 @@ export function latestAnalysisPresentation(section?: ConditionSectionResponse, n
   const time = formatConditionAsOf(latest.checkedAt, now)
   const priorCandidates = section.signals?.length > 0
     && ['PRECOMPUTED', 'STALE_CACHE'].includes(section.sourceStatus)
-    && Date.parse(section.asOf) < checkedAt
+    && Date.parse(section.asOf ?? '') < checkedAt
   const retained = priorCandidates ? ' 표에는 이전에 저장한 후보가 표시됩니다.' : ''
   switch (latest.outcome) {
     case 'EMPTY':

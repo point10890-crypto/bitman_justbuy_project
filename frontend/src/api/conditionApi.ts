@@ -40,7 +40,7 @@ export interface ConditionSectionResponse {
   title: string
   mode: string
   endpoint: string
-  asOf: string
+  asOf: string | null
   sourceStatus: 'REALTIME_SCAN' | 'REALTIME_EMPTY' | 'REALTIME_WAITING' | 'PRECOMPUTED' | 'STALE_CACHE' | 'SERVICE_FALLBACK' | 'READY' | string
   signals: ConditionSignal[]
   /** Latest completed AI check; independent of the retained candidates' asOf. */

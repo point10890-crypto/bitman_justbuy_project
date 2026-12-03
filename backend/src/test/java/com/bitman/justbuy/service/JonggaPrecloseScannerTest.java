@@ -101,7 +101,71 @@ class JonggaPrecloseScannerTest {
         var closingReview = scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow();
         assertThat(closingReview.signals()).isEqualTo(live.signals());
         assertThat(closingReview.asOf()).isEqualTo(live.asOf());
-        assertThat(scanner(Instant.parse("2026-12-01T06:04:00Z")).section()).isEmpty();
+        var nextDay = scanner(Instant.parse("2026-12-01T06:04:00Z")).section().orElseThrow();
+        assertThat(nextDay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_WAITING");
+        assertThat(nextDay.signals()).isEmpty();
+    }
+
+    @Test
+    void distinguishesWaitingAndDelayedFromACompletedScanWithNoMatches() {
+        for (String now : List.of("2026-12-03T01:00:00Z", "2026-12-03T06:06:33Z")) {
+            var waiting = scanner(Instant.parse(now)).section().orElseThrow();
+            assertThat(waiting.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_WAITING");
+            assertThat(waiting.asOf()).isNull();
+            assertThat(waiting.signals()).isEmpty();
+        }
+        var delayed = scanner(Instant.parse("2026-12-03T06:07:30Z")).section().orElseThrow();
+        assertThat(delayed.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_DELAYED");
+        assertThat(delayed.asOf()).isNull();
+        assertThat(delayed.signals()).isEmpty();
+        verifyNoInteractions(kis, source);
+    }
+
+    @Test
+    void preservesTheEarlierFullTopThreeWhenLaterRankingDataIsUnavailable() {
+        var earlierAt = SCAN_AT.minusSeconds(300);
+        var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
+            .thenReturn(new KisApiService.SourceBatch<>(rows, earlierAt, true), KisApiService.SourceBatch.unavailable());
+        when(source.load(anyString(), eq(earlierAt), anyLong())).thenReturn(Optional.of(observation(earlierAt, 10650, 15_000_000_000L)));
+        var firstRound = scanner(earlierAt);
+        firstRound.scanNow();
+        var earlier = firstRound.section().orElseThrow();
+        assertThat(earlier.signals()).hasSize(3);
+
+        var missedFinal = scanner(Instant.parse("2026-11-30T06:17:20Z")).section().orElseThrow();
+        assertThat(missedFinal.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_RETAINED");
+        assertThat(missedFinal.signals()).isEqualTo(earlier.signals());
+
+        var later = scanner(Instant.parse("2026-11-30T06:18:00Z"));
+        later.scheduledScan();
+        assertThat(saved().status()).isEqualTo("CLOSING_PRECLOSE_UNAVAILABLE");
+        assertThat(saved().signals()).isEmpty();
+        for (var reader : List.of(later, scanner(Instant.parse("2026-11-30T06:31:00Z")))) {
+            var retained = reader.section().orElseThrow();
+            assertThat(retained.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_RETAINED");
+            assertThat(retained.asOf()).isEqualTo(earlier.asOf());
+            assertThat(retained.signals()).isEqualTo(earlier.signals());
+        }
+    }
+
+    @Test
+    void runsRecoveryOnlyWhenTheFinalRoundLacksAFullTopThree() {
+        Instant retryAt = Instant.parse("2026-11-30T06:18:00Z");
+        var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
+            .thenReturn(KisApiService.SourceBatch.unavailable(), new KisApiService.SourceBatch<>(rows, retryAt, true));
+        when(source.load(anyString(), eq(retryAt), anyLong())).thenReturn(Optional.of(observation(retryAt, 10650, 15_000_000_000L)));
+        scanner(SCAN_AT).scanNow();
+        assertThat(saved().signals()).isEmpty();
+
+        var recovery = scanner(retryAt);
+        recovery.scheduledScan();
+        recovery.scheduledScan();
+
+        assertThat(saved().minuteCutoff()).isEqualTo(retryAt);
+        assertThat(saved().signals()).hasSize(3);
+        verify(kis, times(2)).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
     }
 
     @Test
@@ -198,7 +262,9 @@ class JonggaPrecloseScannerTest {
             assertThat(row.capturedAt()).isNull();
         });
         assertThat(Files.readString(file)).isEqualTo(frozen);
-        assertThat(scanner(Instant.parse("2026-12-01T09:00:00Z")).section()).isEmpty();
+        var nextDay = scanner(Instant.parse("2026-12-01T09:00:00Z")).section().orElseThrow();
+        assertThat(nextDay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_DELAYED");
+        assertThat(nextDay.signals()).isEmpty();
         verifyNoInteractions(kis, source);
     }
 
@@ -406,11 +472,15 @@ class JonggaPrecloseScannerTest {
     }
 
     private static JonggaPrecloseKisSource.Observation observation(long high, long turnover) {
-        var first = Instant.parse("2026-11-30T05:56:00Z");
+        return observation(SCAN_AT, high, turnover);
+    }
+
+    private static JonggaPrecloseKisSource.Observation observation(Instant at, long high, long turnover) {
+        var first = at.truncatedTo(java.time.temporal.ChronoUnit.MINUTES).minusSeconds(20 * 60);
         var minutes = IntStream.range(0, 20).mapToObj(i -> new JonggaPrecloseStrategy.Minute(
             first.plusSeconds(i * 60), i == 19 ? 10600L : 10500L + 5 * i, i >= 15 ? 150L : 100L)).toList();
         var facts = new JonggaPrecloseStrategy.Facts(10200, high, turnover, 10540L, minutes);
-        return new JonggaPrecloseKisSource.Observation(facts, SCAN_AT, SCAN_AT);
+        return new JonggaPrecloseKisSource.Observation(facts, at, at);
     }
 
     private static JonggaPrecloseKisSource.Observation samsungEaObservation() {

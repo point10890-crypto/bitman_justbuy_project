@@ -14,6 +14,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /** Keeps the minute cutoff, provider retrieval times and actual published cohort together. */
 final class JonggaPrecloseSnapshotStore {
@@ -56,12 +57,16 @@ final class JonggaPrecloseSnapshotStore {
     }
 
     Optional<JonggaPrecloseScanner.Snapshot> read(LocalDate day) {
+        return read(day, snapshot -> true);
+    }
+
+    Optional<JonggaPrecloseScanner.Snapshot> read(LocalDate day, Predicate<JonggaPrecloseScanner.Snapshot> matches) {
         Path session = directory.resolve(day.toString());
         if (!Files.isDirectory(session)) return Optional.empty();
         try (var files = Files.list(session)) {
             return files.filter(path -> path.getFileName().toString().matches("[0-9]{13}\\.json"))
                 .filter(Files::isRegularFile).sorted(Comparator.reverseOrder())
-                .flatMap(path -> readOne(path, day).stream()).findFirst();
+                .flatMap(path -> readOne(path, day).stream()).filter(matches).findFirst();
         } catch (IOException error) {
             log.warn("[JonggaPreclose] snapshot read unavailable: {}", error.getClass().getSimpleName());
             return Optional.empty();

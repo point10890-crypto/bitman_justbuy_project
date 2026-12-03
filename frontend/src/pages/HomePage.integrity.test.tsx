@@ -317,6 +317,67 @@ it.each([
   expect(card.getByText('당일 등락률')).toBeTruthy()
 })
 
+it.each([
+  ['CLOSING_PRECLOSE_WAITING', '장마감 전 스캔 대기', '오늘 스캔 결과가 준비되면 후보를 표시합니다.'],
+  ['CLOSING_PRECLOSE_DELAYED', '장마감 전 스캔 지연', '오늘 예정된 스캔 결과를 아직 확인하지 못했습니다.'],
+])('shows today’s scan schedule and history without a result timestamp for %s', (status, label, message) => {
+  vi.mocked(Date.now).mockReturnValue(Date.parse('2026-12-03T10:05:00+09:00'))
+  main.sections.closingBet = { ...precloseSection(status, false), asOf: null }
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  expect(card.getByText(label)).toBeTruthy()
+  expect(card.getByText('정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준')).toBeTruthy()
+  expect(card.getByText(message)).toBeTruthy()
+  expect(card.queryByText(/결과 없음|포착 0건|오늘 .* 기준/)).toBeNull()
+  expect(card.getByRole('button', { name: '기존 종가매매 성과 보기' })).toBeTruthy()
+})
+
+it.each([
+  ['PRECOMPUTED', '2026-12-02T16:40:00+09:00', true],
+  ['CLOSING_PRECLOSE_WAITING', null, true],
+  ['CLOSING_PRECLOSE_PARTIAL', '2026-12-03T15:06:20+09:00', true],
+  ['CLOSING_PRECLOSE', '2026-12-03T15:06:20+09:00', false],
+])('manual refresh resolves delayed status against %s while preserving confirmed picks', async (initialStatus, asOf, expectsDelayed) => {
+  vi.mocked(Date.now).mockReturnValue(Date.parse('2026-12-03T15:09:00+09:00'))
+  main.sections.closingBet = { ...precloseSection(initialStatus, Boolean(asOf)), asOf }
+  vi.mocked(fetchConditionSection).mockResolvedValue({ ...precloseSection('CLOSING_PRECLOSE_DELAYED', false), asOf: null })
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  fireEvent.click(card.getByRole('button', { name: '종가매매 상위 후보 새로고침' }))
+  await waitFor(() => expect(card.queryByText(/최신 후보 불러오는 중/)).toBeNull())
+  expect(Boolean(card.queryByText('장마감 전 스캔 지연'))).toBe(expectsDelayed)
+  expect(Boolean(card.queryByText('장마감 전 검증 종목'))).toBe(!expectsDelayed)
+})
+
+it('shows the actual earlier capture and observation basis when a later incomplete scan retains a full TOP3', async () => {
+  vi.mocked(Date.now).mockReturnValue(Date.parse('2026-12-03T15:19:00+09:00'))
+  const initial = precloseSection('CLOSING_PRECLOSE_PARTIAL', true)
+  const asOf = '2026-12-03T15:11:30+09:00'
+  main.sections.closingBet = { ...initial, asOf: '2026-12-03T15:16:20+09:00' }
+  vi.mocked(fetchConditionSection).mockResolvedValue({ ...initial, asOf, sourceStatus: 'CLOSING_PRECLOSE_RETAINED', signals: [
+    { ...initial.signals[0], stockName: '이전 포착 종목', capturedAt: asOf },
+    { ...initial.signals[0], stockName: '이전 관찰 종목', stockCode: '000660', status: '마감 전 관찰 후보', capturedAt: null, currentPrice: '-' },
+    { ...initial.signals[0], stockName: '이전 순위 종목', stockCode: '000670', status: '마감 전 순위 후보', capturedAt: null, currentPrice: '-' },
+  ] })
+
+  const { container } = render(tree())
+  const card = within(container.querySelector('#closing-bet') as HTMLElement)
+  fireEvent.click(card.getByRole('button', { name: '종가매매 상위 후보 새로고침' }))
+  expect(await card.findByText('오늘 이전 회차 TOP3 · 오늘 15:11 기준')).toBeTruthy()
+  expect(card.getByText(/최신 회차의 자료가 부족하거나 아직 도착하지 않았습니다\. 표시된 가격과 등락률은 이전 회차 기준입니다\./)).toBeTruthy()
+  expect(card.getByText('정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준')).toBeTruthy()
+  expect(card.queryByText(/오늘 15:16 기준|빈자리/)).toBeNull()
+  const strict = card.getByRole('button', { name: /이전 포착 종목/ })
+  expect(strict.querySelector('[data-mobile-label="당시 시세"]')?.textContent).toBe('12,300')
+  fireEvent.click(strict)
+  expect(within(card.getByRole('region', { name: '이전 포착 종목 검출 근거' })).getByText(/포착 오늘 15:11/)).toBeTruthy()
+  const watch = card.getByRole('button', { name: /이전 관찰 종목/ })
+  fireEvent.click(watch)
+  expect(within(card.getByRole('region', { name: '이전 관찰 종목 검출 근거' })).getByText(/기준 오늘 15:11/)).toBeTruthy()
+})
+
 it('a section refresh started against an older feed cannot replace a later feed', async () => {
   let resolve!: (value: ConditionSectionResponse) => void
   const pending = new Promise<ConditionSectionResponse>(res => { resolve = res })

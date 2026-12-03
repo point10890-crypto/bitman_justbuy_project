@@ -52,14 +52,20 @@ public class JonggaPrecloseScanner {
     static final String LAST = "CLOSING_PRECLOSE_LAST";
     static final String LAST_EMPTY = "CLOSING_PRECLOSE_LAST_EMPTY";
     static final String REPLAY = "CLOSING_PRECLOSE_REPLAY";
+    static final String WAITING = "CLOSING_PRECLOSE_WAITING";
+    static final String DELAYED = "CLOSING_PRECLOSE_DELAYED";
+    static final String RETAINED = "CLOSING_PRECLOSE_RETAINED";
     private static final Set<String> STATUSES = Set.of(POSITIVE, EMPTY, PARTIAL, UNAVAILABLE, LAST, LAST_EMPTY);
     private static final Logger log = LoggerFactory.getLogger(JonggaPrecloseScanner.class);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter KST_TIME = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(KST);
     private static final LocalTime SCAN_START = LocalTime.of(15, 5);
     private static final LocalTime AUCTION_START = LocalTime.of(15, 20);
+    private static final LocalTime FIRST_SCAN = LocalTime.of(15, 6);
     private static final LocalTime FINAL_SCAN = LocalTime.of(15, 16);
+    private static final LocalTime RECOVERY_SCAN = LocalTime.of(15, 18);
     private static final LocalTime REGULAR_CLOSE = LocalTime.of(15, 30);
+    private static final long SCAN_GRACE_SECONDS = 75;
     private static final Set<String> RANKING_SOURCES = Set.of("TURNOVER", "FOREIGN_NET_BUY", "VOLUME", "GAINERS");
     private static final int TURNOVER_RANK_LIMIT = 30;
     private static final int FLOW_RANK_LIMIT = 40;
@@ -107,9 +113,13 @@ public class JonggaPrecloseScanner {
         this.snapshots = new JonggaPrecloseSnapshotStore(dataDir.resolve("jongga-preclose"), mapper);
     }
 
-    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 6,11,16 15 * * MON-FRI}", zone = "Asia/Seoul")
-    public void scheduledScan() {
+    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 6,11,16,18 15 * * MON-FRI}", zone = "Asia/Seoul")
+    public synchronized void scheduledScan() {
         try {
+            Instant now = clock.instant();
+            var local = now.atZone(KST);
+            if (!inScanWindow(now, local.toLocalDate())) return;
+            if (!local.toLocalTime().isBefore(RECOVERY_SCAN) && fullFinalScan(current(local.toLocalDate()))) return;
             scanNow();
         } catch (RuntimeException error) {
             log.warn("[JonggaPreclose] scan failed: {}", error.getClass().getSimpleName());
@@ -216,31 +226,64 @@ public class JonggaPrecloseScanner {
         Instant now = clock.instant();
         var local = now.atZone(KST);
         LocalDate date = local.toLocalDate();
-        if (local.toLocalTime().isBefore(SCAN_START) || !regularSession(date)) return Optional.empty();
+        LocalTime time = local.toLocalTime();
+        if (!regularSession(date)) return Optional.empty();
+        if (time.isBefore(SCAN_START)) return Optional.of(response(WAITING, null, List.of()));
         Snapshot view = current(date);
-        if (view == null || view.publishedAt().isAfter(now)) return Optional.empty();
-        boolean auctionOrLater = !local.toLocalTime().isBefore(AUCTION_START);
-        if (!auctionOrLater && view.publishedAt().isBefore(now.minus(Duration.ofMinutes(7)))) return Optional.empty();
+        if (view == null || view.publishedAt().isAfter(now)) {
+            String status = time.isBefore(FIRST_SCAN.plusSeconds(SCAN_GRACE_SECONDS)) ? WAITING : DELAYED;
+            return Optional.of(response(status, null, List.of()));
+        }
+        if (view.signals().size() < DISPLAY_LIMIT && (PARTIAL.equals(view.status()) || UNAVAILABLE.equals(view.status()))) {
+            var earlier = snapshots.read(date, snapshot -> snapshot.publishedAt().isBefore(view.publishedAt())
+                && snapshot.signals().size() == DISPLAY_LIMIT);
+            if (earlier.isPresent()) return Optional.of(retained(earlier.get()));
+        }
+        boolean auctionOrLater = !time.isBefore(AUCTION_START);
+        boolean missedFinal = !time.isBefore(FINAL_SCAN.plusSeconds(SCAN_GRACE_SECONDS))
+            && view.minuteCutoff().atZone(KST).toLocalTime().isBefore(FINAL_SCAN);
+        if (missedFinal) return Optional.of(view.signals().isEmpty() ? response(DELAYED, null, List.of()) : retained(view));
+        if (!auctionOrLater && view.publishedAt().isBefore(now.minus(Duration.ofMinutes(7)))) {
+            return Optional.of(view.signals().size() == DISPLAY_LIMIT ? retained(view) : response(DELAYED, null, List.of()));
+        }
         String status = view.status();
         if (auctionOrLater && POSITIVE.equals(status)) status = LAST;
         if (auctionOrLater && EMPTY.equals(status)) status = LAST_EMPTY;
         Instant asOf = view.publishedAt();
         List<ConditionSignalDto> signals = view.signals();
-        if (!local.toLocalTime().isBefore(REGULAR_CLOSE)) {
-            var replay = replay(view);
+        if (!time.isBefore(REGULAR_CLOSE)) {
+            Snapshot replaySource = view;
+            if (signals.isEmpty() && !view.minuteCutoff().atZone(KST).toLocalTime().isBefore(RECOVERY_SCAN)) {
+                replaySource = snapshots.read(date, snapshot -> !STRATEGY_VERSION.equals(snapshot.strategy())
+                    && FINAL_SCAN.equals(snapshot.minuteCutoff().atZone(KST).toLocalTime().truncatedTo(ChronoUnit.MINUTES))).orElse(view);
+            }
+            var replay = replay(replaySource);
             if (!replay.isEmpty()) {
                 status = REPLAY;
-                asOf = view.minuteCutoff();
+                asOf = replaySource.minuteCutoff();
                 signals = replay;
             }
         }
+        return Optional.of(response(status, asOf, signals));
+    }
+
+    private static boolean fullFinalScan(Snapshot view) {
+        return view != null && view.signals().size() == DISPLAY_LIMIT
+            && !view.minuteCutoff().atZone(KST).toLocalTime().isBefore(FINAL_SCAN);
+    }
+
+    private static ConditionSectionResponse retained(Snapshot earlier) {
+        return response(RETAINED, earlier.publishedAt(), earlier.signals());
+    }
+
+    private static ConditionSectionResponse response(String status, Instant asOf, List<ConditionSignalDto> signals) {
         var section = ConditionSection.CLOSING_BET;
-        return Optional.of(new ConditionSectionResponse(section.responseKey(), section.slug(), section.title(),
-            section.legacyMode(), "/api/conditions/" + section.slug(), KST_TIME.format(asOf), status, signals));
+        return new ConditionSectionResponse(section.responseKey(), section.slug(), section.title(), section.legacyMode(),
+            "/api/conditions/" + section.slug(), asOf == null ? null : KST_TIME.format(asOf), status, signals);
     }
 
     static boolean isPrecloseStatus(String status) {
-        return REPLAY.equals(status) || isStoredStatus(status);
+        return REPLAY.equals(status) || WAITING.equals(status) || DELAYED.equals(status) || RETAINED.equals(status) || isStoredStatus(status);
     }
 
     static boolean isStoredStatus(String status) {
@@ -334,6 +377,8 @@ public class JonggaPrecloseScanner {
             latest = snapshot;
             restoredDate = snapshot.date();
         }
+        log.info("[JonggaPreclose] cutoff={} status={} checked={} candidates={}", KST_TIME.format(snapshot.minuteCutoff()),
+            snapshot.status(), snapshot.consideredCount(), snapshot.signals().size());
     }
 
     private ConditionSignalDto signal(EvaluatedSignal matched, int rank, Instant cutoff, Instant publishedAt, boolean replay) {

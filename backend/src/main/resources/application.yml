@@ -90,7 +90,7 @@ bitman:
   jongga:
     preclose:
       enabled: ${BITMAN_JONGGA_PRECLOSE_ENABLED:true}
-      cron: "${BITMAN_JONGGA_PRECLOSE_CRON:0 6,11,16 15 * * MON-FRI}"
+      cron: "${BITMAN_JONGGA_PRECLOSE_CRON:0 6,11,16,18 15 * * MON-FRI}"
       excluded-sessions: "${BITMAN_JONGGA_PRECLOSE_EXCLUDED_SESSIONS:2026-11-19}"
   telegram:
     bot-token: ${TELEGRAM_BOT_TOKEN:}
