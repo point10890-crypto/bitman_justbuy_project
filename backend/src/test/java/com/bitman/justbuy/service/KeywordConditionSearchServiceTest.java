@@ -14,6 +14,37 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class KeywordConditionSearchServiceTest {
+    @Test void pullbackSearchPrioritizesCompletedSessionCandidatesOutsideTheDefaultQuotePool() {
+        var patterns = mock(KisKeywordScreeningService.class);
+        var discovery = mock(KeywordPullbackCandidateSource.class);
+        service.configurePatternSearch(patterns);
+        service.configurePullbackCandidates(discovery);
+        var observed = com.bitman.justbuy.util.KoreanMarketCalendar.previousTradingDay(LocalDate.now(ZoneId.of("Asia/Seoul")));
+        var base = quote("005930", "삼성전자", "KOSPI", "60000", "4", "20000000000");
+        var wanted = quote("272450", "진에어", "KOSPI", "8730", "5.56", "2000000000");
+        var rejected = quote("050890", "쏠리드", "KOSDAQ", "10000", "2", "3000000000");
+        snapshot(base, rejected);
+        when(discovery.candidates(observed)).thenReturn(List.of(wanted.code(), rejected.code()));
+        when(data.lookup(wanted.code())).thenReturn(wanted);
+        var field = KisKeywordScreeningService.PULLBACK_REBOUND;
+        when(patterns.preferredCodes(eq(Set.of(field)), any())).thenReturn(
+            new KisKeywordScreeningService.SeedBatch(List.of(base.code()), List.of(), List.of()));
+        var pass = new KisKeywordScreeningService.Measurement(BigDecimal.ONE, observed, observed, time, "눌림 -3.61% · 완료일 반등 +5.56%");
+        var fail = new KisKeywordScreeningService.Measurement(BigDecimal.ZERO, observed, null, time, "눌림 미충족");
+        when(patterns.measure(eq(List.of(wanted.code(), rejected.code(), base.code())), eq(Set.of(field)), any())).thenReturn(
+            new KisKeywordScreeningService.Batch(Map.of(wanted.code(), Map.of(field, pass), rejected.code(), Map.of(field, fail)), 3, false));
+
+        var result = service.search("급등 후 눌림목 반등 종목");
+
+        assertThat(result.matches()).extracting(KeywordSearchResponse.Match::code).containsExactly(wanted.code());
+        assertThat(result.matches().getFirst().evidence()).singleElement().satisfies(evidence -> {
+            assertThat(evidence.source()).isEqualTo(KisKeywordScreeningService.SOURCE);
+            assertThat(evidence.observedAt()).isEqualTo(observed.toString());
+        });
+        assertThat(result.scope().label()).contains(observed.toString(), "완료 일봉 패턴 후보 우선", "2/3종목");
+        verify(data, never()).lookup(rejected.code());
+    }
+
     @Test void highSearchUsesKisSeedOutsideDefaultSnapshotAndShowsMeasuredEvidence() {
         var patterns=mock(KisKeywordScreeningService.class);
         service.configurePatternSearch(patterns);

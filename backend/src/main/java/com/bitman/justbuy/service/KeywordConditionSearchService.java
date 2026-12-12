@@ -22,6 +22,7 @@ public class KeywordConditionSearchService {
     private final KeywordSearchDataService data;
     private KisResearchEvidenceService researchEvidence;
     private KisKeywordScreeningService patternSearch;
+    private KeywordPullbackCandidateSource pullbackCandidates;
     private final Semaphore slots = new Semaphore(4);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private final Clock clock;
@@ -45,6 +46,8 @@ public class KeywordConditionSearchService {
     public void configureResearchEvidence(KisResearchEvidenceService research) { this.researchEvidence=research; }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public void configurePatternSearch(KisKeywordScreeningService patterns) { this.patternSearch=patterns; }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configurePullbackCandidates(KeywordPullbackCandidateSource candidates) { this.pullbackCandidates=candidates; }
     public KeywordSearchResponse search(String query) {
         return search(query,null);
     }
@@ -106,6 +109,7 @@ public class KeywordConditionSearchService {
         List<String> requestedParts=requestedParts(spec).stream().filter(part->!kisOnlyFlow || !"investorDaily".equals(part)).toList();
         Snapshot snapshot;
         List<String> seedCodes=List.of();
+        List<String> pullbackCodes=List.of();
         if (spec.stockCode()!=null && !spec.stockCode().isBlank()) {
             Quote q=data.lookup(spec.stockCode());
             snapshot=new Snapshot(q==null ? "UNAVAILABLE":"COMPLETE",q==null ? List.of():List.of(q),
@@ -118,9 +122,14 @@ public class KeywordConditionSearchService {
                 catch(RuntimeException ignored) {
                     seeds=new KisKeywordScreeningService.SeedBatch(List.of(),List.of(),List.of("KIS 순위 후보 일부를 확인하지 못했습니다."));
                 }
+                if (pullbackCandidates != null && patterns.contains(KisKeywordScreeningService.PULLBACK_REBOUND)
+                    && hasBudget(kisDeadline, 28)) {
+                    pullbackCodes = pullbackCandidates.candidates(investorDate);
+                    if (!pullbackCodes.isEmpty()) seeds = addPullbackQuotes(snapshot, seeds, pullbackCodes);
+                }
                 if(seeds!=null) {
                     seedCodes=seeds.codes();
-                    snapshot=mergePatternSeeds(snapshot,seeds);
+                    snapshot=mergePatternSeeds(snapshot,seeds,pullbackCodes.isEmpty() ? null : investorDate);
                 }
             }
         }
@@ -165,6 +174,11 @@ public class KeywordConditionSearchService {
         }
         eligible.sort(order(spec));
         if(!spec.rankingExplicit() && !seedCodes.isEmpty()) eligible=new ArrayList<>(interleaveCandidates(eligible,seedCodes));
+        if (!spec.rankingExplicit() && !pullbackCodes.isEmpty()) {
+            Map<String, Integer> priority = new HashMap<>();
+            for (int i = 0; i < pullbackCodes.size(); i++) priority.putIfAbsent(pullbackCodes.get(i), i);
+            eligible.sort(Comparator.comparingInt(quote -> priority.getOrDefault(quote.code(), Integer.MAX_VALUE)));
+        }
         int priceEligibleCount=eligible.size();
         var providers=new ArrayList<ProviderStatus>();
         var checkedBySource=new LinkedHashMap<String,Instant>();
@@ -277,7 +291,8 @@ public class KeywordConditionSearchService {
                 .map(KisKeywordScreeningService.Measurement::fetchedAt).max(Instant::compareTo).orElse(null);
             providers.add(new ProviderStatus(KisKeywordScreeningService.SOURCE,"REAL",
                 available==0?"UNAVAILABLE":available==requested&&!patternLimited?"AVAILABLE":"PARTIAL",fetched,
-                "KIS 일봉 조건 판정 " + available + "/" + requested + "종목",requested,available,0));
+                investorDate + " 완료 일봉 기준 · 시세 조건 후보 " + priceEligibleCount + "종목 중 " + requested
+                    + "종목 검증 시도",requested,available,0));
         }
         eligible.sort(order(spec));
         var verifiedPrimary=new LinkedHashMap<String,Flow>();
@@ -309,8 +324,38 @@ public class KeywordConditionSearchService {
         return withProgress(result,new Progress(id.toString(),expires,10000));
     }
 
-    private static Snapshot mergePatternSeeds(Snapshot original,KisKeywordScreeningService.SeedBatch seeds) {
-        if(seeds.codes().isEmpty() && seeds.sourceNotes().isEmpty()) return original;
+    private KisKeywordScreeningService.SeedBatch addPullbackQuotes(Snapshot snapshot, KisKeywordScreeningService.SeedBatch seeds,
+                                                                  List<String> candidates) {
+        var quotes = new ArrayList<Quote>();
+        var warnings = new ArrayList<String>();
+        var known = new HashSet<String>();
+        if (snapshot != null) snapshot.quotes().stream().filter(KeywordConditionSearchService::validQuote)
+            .map(Quote::code).forEach(known::add);
+        if (seeds != null) {
+            quotes.addAll(seeds.quotes());
+            warnings.addAll(seeds.sourceNotes());
+            quotes.stream().filter(KeywordConditionSearchService::validQuote).map(Quote::code).forEach(known::add);
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        for (String code : candidates) {
+            if (known.contains(code)) continue;
+            if (Thread.currentThread().isInterrupted() || !hasBudget(deadline, 5)) break;
+            try {
+                Quote quote = data.lookup(code);
+                if (validQuote(quote) && code.equals(quote.code())) {
+                    quotes.add(quote);
+                    known.add(code);
+                }
+            } catch (RuntimeException ignored) {
+                // Continue with independently verified quotes from the other candidates.
+            }
+        }
+        if (!known.containsAll(candidates)) warnings.add("완료 일봉 패턴 후보 중 종목 시세를 확인할 수 있는 항목만 검증했습니다.");
+        return new KisKeywordScreeningService.SeedBatch(seeds == null ? List.of() : seeds.codes(), quotes, warnings);
+    }
+
+    private static Snapshot mergePatternSeeds(Snapshot original,KisKeywordScreeningService.SeedBatch seeds,LocalDate pullbackSession) {
+        if (pullbackSession == null && seeds.codes().isEmpty() && seeds.quotes().isEmpty() && seeds.sourceNotes().isEmpty()) return original;
         var warnings=new LinkedHashSet<String>();
         var quotes=new LinkedHashMap<String,Quote>();
         Instant fetched=null;
@@ -324,7 +369,8 @@ public class KeywordConditionSearchService {
             if(fetched==null || quote.fetchedAt().isAfter(fetched)) fetched=quote.fetchedAt();
         }
         warnings.addAll(seeds.sourceNotes());
-        String scope="KIS 순위 우선 후보와 기본 시세 후보 합산 · 전체 시장 검색 아님";
+        String scope = pullbackSession == null ? "KIS 순위 우선 후보와 기본 시세 후보 합산 · 전체 시장 검색 아님"
+            : pullbackSession + " 완료 일봉 패턴 후보 우선 · KIS 순위·기본 시세 후보 보완 · 검증된 후보만 표시";
         if(original!=null) scope+=" · "+original.scope();
         boolean partial=!warnings.isEmpty() || original!=null && !"COMPLETE".equals(original.status());
         return new Snapshot(quotes.isEmpty()?"UNAVAILABLE":partial?"PARTIAL":"COMPLETE",
