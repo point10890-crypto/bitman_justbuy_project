@@ -155,7 +155,7 @@ const PRECLOSE_PRESENTATION = new Map<string, { label: string; message?: string 
   [PRECLOSE_WAITING_STATUS, { label: '장마감 전 스캔 대기', message: '오늘 스캔 결과가 준비되면 후보를 표시합니다.' }],
   [PRECLOSE_DELAYED_STATUS, { label: '장마감 전 스캔 지연', message: '오늘 예정된 스캔 결과를 아직 확인하지 못했습니다.' }],
   [PRECLOSE_RETAINED_STATUS, { label: '오늘 이전 회차 후보', message: '최신 회차의 자료가 부족하거나 아직 도착하지 않았습니다. 표시된 가격과 등락률은 이전 회차 기준입니다.' }],
-  [PRECLOSE_REPLAY_STATUS, { label: '저장 분봉 재검증', message: '15:16 최종 스캔의 공개 후보는 0건이었습니다. 확인된 KIS 저장 분봉만 장 마감 후 다시 판정했습니다.' }],
+  [PRECLOSE_REPLAY_STATUS, { label: '저장 분봉 재검증', message: '14:51 최종 스캔의 공개 후보는 0건이었습니다. 확인된 KIS 저장 분봉만 장 마감 후 다시 판정했습니다.' }],
 ])
 
 const ENGINE_RULES: Record<string, string> = {
@@ -611,7 +611,7 @@ export default function HomePage() {
             </div>
           )}
 
-          {section.preclose && !section.precloseReplay && <div className="condition-warning-strip">정규장 15:06·15:11·15:16 스캔 · 완료 분봉 기준</div>}
+          {section.preclose && !section.precloseReplay && <div className="condition-warning-strip">정규장 14:41~14:51 스캔 · 15시 전 공개 · 완료 분봉 기준</div>}
 
           {!section.precloseReplay && section.rows.some(row => row.relaxed) && (
             <div className="condition-warning-strip">별도로 적용한 완화 기준은 표시된 종목의 검출 근거에서 확인할 수 있습니다.</div>

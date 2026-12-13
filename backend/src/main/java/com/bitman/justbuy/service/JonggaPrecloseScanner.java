@@ -59,11 +59,12 @@ public class JonggaPrecloseScanner {
     private static final Logger log = LoggerFactory.getLogger(JonggaPrecloseScanner.class);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter KST_TIME = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(KST);
-    private static final LocalTime SCAN_START = LocalTime.of(15, 5);
+    // TOP3 must be out before 15:00 so members can act before the close (was 15:06~15:18, now the same cadence 25 minutes earlier).
+    private static final LocalTime SCAN_START = LocalTime.of(14, 40);
     private static final LocalTime AUCTION_START = LocalTime.of(15, 20);
-    private static final LocalTime FIRST_SCAN = LocalTime.of(15, 6);
-    private static final LocalTime FINAL_SCAN = LocalTime.of(15, 16);
-    private static final LocalTime RECOVERY_SCAN = LocalTime.of(15, 18);
+    private static final LocalTime FIRST_SCAN = LocalTime.of(14, 41);
+    private static final LocalTime FINAL_SCAN = LocalTime.of(14, 51);
+    private static final LocalTime RECOVERY_SCAN = LocalTime.of(14, 53);
     private static final LocalTime REGULAR_CLOSE = LocalTime.of(15, 30);
     private static final long SCAN_GRACE_SECONDS = 75;
     private static final Set<String> RANKING_SOURCES = Set.of("TURNOVER", "FOREIGN_NET_BUY", "VOLUME", "GAINERS");
@@ -113,7 +114,7 @@ public class JonggaPrecloseScanner {
         this.snapshots = new JonggaPrecloseSnapshotStore(dataDir.resolve("jongga-preclose"), mapper);
     }
 
-    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 6,11,16,18 15 * * MON-FRI}", zone = "Asia/Seoul")
+    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 41,46,51,53 14 * * MON-FRI}", zone = "Asia/Seoul")
     public synchronized void scheduledScan() {
         try {
             Instant now = clock.instant();
@@ -243,7 +244,9 @@ public class JonggaPrecloseScanner {
         boolean missedFinal = !time.isBefore(FINAL_SCAN.plusSeconds(SCAN_GRACE_SECONDS))
             && view.minuteCutoff().atZone(KST).toLocalTime().isBefore(FINAL_SCAN);
         if (missedFinal) return Optional.of(view.signals().isEmpty() ? response(DELAYED, null, List.of()) : retained(view));
-        if (!auctionOrLater && view.publishedAt().isBefore(now.minus(Duration.ofMinutes(7)))) {
+        // A scan is overdue only while more scans are scheduled; after the final one the TOP3 stays up until the close.
+        boolean scansPending = time.isBefore(FINAL_SCAN.plusSeconds(SCAN_GRACE_SECONDS));
+        if (scansPending && view.publishedAt().isBefore(now.minus(Duration.ofMinutes(7)))) {
             return Optional.of(view.signals().size() == DISPLAY_LIMIT ? retained(view) : response(DELAYED, null, List.of()));
         }
         String status = view.status();

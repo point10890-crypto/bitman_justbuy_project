@@ -27,7 +27,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class JonggaPrecloseScannerTest {
-    private static final Instant SCAN_AT = Instant.parse("2026-11-30T06:16:25Z");
+    private static final Instant SCAN_AT = Instant.parse("2026-11-30T05:51:25Z");
     @TempDir Path data;
     private final KisApiService kis = mock(KisApiService.class);
     private final JonggaPrecloseKisSource source = mock(JonggaPrecloseKisSource.class);
@@ -101,20 +101,39 @@ class JonggaPrecloseScannerTest {
         var closingReview = scanner(Instant.parse("2026-11-30T06:31:00Z")).section().orElseThrow();
         assertThat(closingReview.signals()).isEqualTo(live.signals());
         assertThat(closingReview.asOf()).isEqualTo(live.asOf());
-        var nextDay = scanner(Instant.parse("2026-12-01T06:04:00Z")).section().orElseThrow();
+        var nextDay = scanner(Instant.parse("2026-12-01T05:39:00Z")).section().orElseThrow();
         assertThat(nextDay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_WAITING");
         assertThat(nextDay.signals()).isEmpty();
     }
 
+    /** Members act between 15:00 and the closing auction: the final 14:51 selection must stay on the card. */
+    @Test
+    void publishesBeforeThreePmAndKeepsTheFinalSelectionUntilTheAuction() {
+        assertThat(SCAN_AT.atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalTime()).isBefore(java.time.LocalTime.of(15, 0));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenReturn(new KisApiService.SourceBatch<>(
+            List.of(row("측정된 후보", "005930", "6")), SCAN_AT.minusSeconds(2), true));
+        when(source.load(eq("005930"), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
+        var scanner = scanner(SCAN_AT);
+        scanner.scanNow();
+        var live = scanner.section().orElseThrow();
+        assertThat(live.signals()).isNotEmpty();
+
+        for (String now : List.of("2026-11-30T06:00:00Z", "2026-11-30T06:19:30Z")) {   // 15:00, 15:19:30 KST
+            var later = scanner(Instant.parse(now)).section().orElseThrow();
+            assertThat(later.sourceStatus()).isEqualTo(live.sourceStatus());
+            assertThat(later.signals()).isEqualTo(live.signals());
+        }
+    }
+
     @Test
     void distinguishesWaitingAndDelayedFromACompletedScanWithNoMatches() {
-        for (String now : List.of("2026-12-03T01:00:00Z", "2026-12-03T06:06:33Z")) {
+        for (String now : List.of("2026-12-03T01:00:00Z", "2026-12-03T05:41:33Z")) {
             var waiting = scanner(Instant.parse(now)).section().orElseThrow();
             assertThat(waiting.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_WAITING");
             assertThat(waiting.asOf()).isNull();
             assertThat(waiting.signals()).isEmpty();
         }
-        var delayed = scanner(Instant.parse("2026-12-03T06:07:30Z")).section().orElseThrow();
+        var delayed = scanner(Instant.parse("2026-12-03T05:42:30Z")).section().orElseThrow();
         assertThat(delayed.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_DELAYED");
         assertThat(delayed.asOf()).isNull();
         assertThat(delayed.signals()).isEmpty();
@@ -133,11 +152,11 @@ class JonggaPrecloseScannerTest {
         var earlier = firstRound.section().orElseThrow();
         assertThat(earlier.signals()).hasSize(3);
 
-        var missedFinal = scanner(Instant.parse("2026-11-30T06:17:20Z")).section().orElseThrow();
+        var missedFinal = scanner(Instant.parse("2026-11-30T05:52:20Z")).section().orElseThrow();
         assertThat(missedFinal.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_RETAINED");
         assertThat(missedFinal.signals()).isEqualTo(earlier.signals());
 
-        var later = scanner(Instant.parse("2026-11-30T06:18:00Z"));
+        var later = scanner(Instant.parse("2026-11-30T05:53:00Z"));
         later.scheduledScan();
         assertThat(saved().status()).isEqualTo("CLOSING_PRECLOSE_UNAVAILABLE");
         assertThat(saved().signals()).isEmpty();
@@ -151,7 +170,7 @@ class JonggaPrecloseScannerTest {
 
     @Test
     void runsRecoveryOnlyWhenTheFinalRoundLacksAFullTopThree() {
-        Instant retryAt = Instant.parse("2026-11-30T06:18:00Z");
+        Instant retryAt = Instant.parse("2026-11-30T05:53:00Z");
         var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
             .thenReturn(KisApiService.SourceBatch.unavailable(), new KisApiService.SourceBatch<>(rows, retryAt, true));
@@ -254,7 +273,7 @@ class JonggaPrecloseScannerTest {
         var replay = scanner(Instant.parse("2026-11-30T09:00:00Z")).section().orElseThrow();
 
         assertThat(replay.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_REPLAY");
-        assertThat(replay.asOf()).isEqualTo("2026-11-30T15:16:25+09:00");
+        assertThat(replay.asOf()).isEqualTo("2026-11-30T14:51:25+09:00");
         assertThat(replay.signals()).singleElement().satisfies(row -> {
             assertThat(row.stockCode()).isEqualTo("060720");
             assertThat(row.capturePrice()).isEqualTo("17,140");
@@ -380,7 +399,7 @@ class JonggaPrecloseScannerTest {
 
     @Test
     void leavesKnownNonStandardSessionsToTheExistingFeed() {
-        var scanner = scanner(Instant.parse("2026-11-19T06:16:25Z"));
+        var scanner = scanner(Instant.parse("2026-11-19T05:51:25Z"));
         scanner.scanNow();
         assertThat(scanner.section()).isEmpty();
         verifyNoInteractions(kis, source);
@@ -484,8 +503,8 @@ class JonggaPrecloseScannerTest {
     }
 
     private static JonggaPrecloseKisSource.Observation samsungEaObservation() {
-        var first = Instant.parse("2026-11-30T05:56:00Z");
-        // KIS completed minutes from 14:56 through 15:15 KST, retained after the session.
+        var first = Instant.parse("2026-11-30T05:31:00Z");
+        // KIS completed minutes recorded 14:56–15:15 KST, shifted with the schedule to 14:31–14:50.
         long[] closes = {60800, 60900, 60900, 60800, 60900, 61000, 61100, 60900, 61000, 61000,
             61000, 61100, 61200, 61200, 61100, 61100, 61200, 61200, 61200, 61200};
         long[] volumes = {676, 5195, 4077, 848, 2152, 846, 8162, 5103, 4321, 1708,
