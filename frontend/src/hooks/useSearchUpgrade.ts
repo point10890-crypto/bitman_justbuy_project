@@ -137,30 +137,31 @@ export function useSearchUpgrade(
   const requestKey = `${requestId}:${query}`
   const { result, loading, error } = keyword
   const kisRules = result?.verificationMode === 'KIS_RULES'
+  const plainNameLookup = isExactNameLookup(result, query)
+  const skipTranslation = kisRules || plainNameLookup
   const [translation, setTranslation] = useState<{ requestKey: string; value: Translation | null; error: string | null } | null>(null)
   const [state, setState] = useState<{ requestKey: string; result: SearchUpgrade } | null>(null)
 
-  // KIS가 직접 판정하는 검색은 별도의 번역이나 일봉 엔진 호출이 필요하지 않다.
+  // KIS 직접 판정과 일치하는 종목명 조회는 일봉 조건으로 다시 해석하지 않는다.
   useEffect(() => {
-    if (!query || loading || kisRules) return
+    if (!query || loading || skipTranslation) return
     const ctl = new AbortController()
     engineApi.translate(query, ctl.signal).then(
       value => { if (!ctl.signal.aborted) setTranslation({ requestKey, value: applyRequestedCount(query, value), error: null }) },
       e => { if (!ctl.signal.aborted) setTranslation({ requestKey, value: null, error: message(e) }) },
     )
     return () => ctl.abort()
-  }, [query, requestKey, loading, kisRules])
+  }, [query, requestKey, loading, skipTranslation])
 
   // 2) 실데이터 결과와 번역이 모두 오면 어느 쪽이 이끌지 정하고 보강한다.
   useEffect(() => {
-    if (!query || loading || !kisRules && (!translation || translation.requestKey !== requestKey)) return
+    if (!query || loading || !skipTranslation && (!translation || translation.requestKey !== requestKey)) return
     if (!result && !error) return
     const ctl = new AbortController()
-    const plainNameLookup = isExactNameLookup(result, query)
-    const t = plainNameLookup || kisRules ? null : translation?.value ?? null
+    const t = skipTranslation ? null : translation?.value ?? null
     const done = (next: SearchUpgrade) => { if (!ctl.signal.aborted) setState({ requestKey, result: next }) }
     const keywordVerified = canVerifyKeywordConditions(result)
-    const translationIssue = plainNameLookup || kisRules ? null : getTranslationIssue(t, translation?.error ?? null)
+    const translationIssue = skipTranslation ? null : getTranslationIssue(t, translation?.error ?? null)
     if (!keywordVerified && translationIssue) {
       done({ status: 'blocked', issue: translationIssue })
       return
@@ -200,7 +201,14 @@ export function useSearchUpgrade(
           const next = await searchKeywordProgress(originalProgress.id, getStoredToken() || undefined, ctl.signal)
           if (ctl.signal.aborted) return
           const nextCoverage = getFlowCoverage(next)
-          const flowFinished = nextCoverage !== null && nextCoverage.pendingCount === 0
+          // The server freezes query and candidate universe for a progress ID.
+          // Never replace verified matches with an unrelated or incomplete snapshot.
+          if (!nextCoverage || nextCoverage.requestedCount !== coverage.requestedCount
+            || next.query !== initial.query || (next.progress != null && getSearchProgress(next)?.id !== originalProgress.id)) {
+            fail('처음 요청한 수급 조회 범위와 추가 응답이 일치하지 않습니다.')
+            return
+          }
+          const flowFinished = nextCoverage.pendingCount === 0
           const terminalUnavailable = next.outcome === 'UNAVAILABLE' && flowFinished && next.unsupportedTerms.length === 0 && !fellBackToNameSearch(next)
           if (!canVerifyKeywordConditions(next) && !terminalUnavailable) {
             fail('추가 수급 조회에서 요청한 조건의 근거를 확인하지 못했습니다.')
@@ -318,7 +326,7 @@ export function useSearchUpgrade(
       }
     })()
     return () => ctl.abort()
-  }, [query, requestKey, result, loading, error, translation, kisRules])
+  }, [query, requestKey, result, loading, error, translation, kisRules, skipTranslation])
 
   if (!query) return { status: 'idle' }
   return state?.requestKey === requestKey ? state.result : { status: 'working' }

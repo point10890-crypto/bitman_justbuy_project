@@ -16,36 +16,43 @@ function returnClass(value: string) {
   return ''
 }
 
-function ModeCard({ record }: { record: TrackRecordMode }) {
-  const measured = record.verifiedCount > 0
+function Coverage({ record }: { record: TrackRecordMode }) {
+  const excluded = record.totalSignals - record.verifiedCount
   return (
-    <section className="search-rank-card history-day-card">
+    <div className="condition-track-summary">
+      <span>포착 {record.totalSignals}건</span>
+      <span>검증 {record.verifiedCount}건</span>
+      {excluded > 0 && <span>미검증 {excluded}건</span>}
+    </div>
+  )
+}
+
+function ModeCard({ record }: { record: TrackRecordMode }) {
+  const flat = record.verifiedCount - record.wins - record.losses
+  const hasLevels = record.targetHitRate !== '-' || record.stopHitRate !== '-'
+  return (
+    <section className="search-rank-card history-day-card" aria-label={record.title}>
       <div className="rank-card-title-row history-day-title-row">
         <div className="rank-title-copy">
           <h2>{record.title}</h2>
-          <span>
-            {measured
-              ? `검증 ${record.verifiedCount}건 · ${record.wins}승 ${record.losses}패 · ${record.returnBasis}`
-              : '검증된 포착이 아직 없습니다'}
-          </span>
+          <span>{record.returnBasis}</span>
         </div>
       </div>
-
-      {measured ? (
+      <Coverage record={record} />
+      {record.verifiedCount > 0 ? (
         <>
           <div className="condition-track-summary">
             <span>승률 {record.winRate}</span>
+            <span>{record.wins}승 {record.losses}패{flat > 0 && ` · 보합 ${flat}건`}</span>
             <span className={returnClass(record.avgReturnPct)}>평균 {record.avgReturnPct}</span>
-            <span className={returnClass(record.avgMaxReturnPct)}>평균 최대 {record.avgMaxReturnPct}</span>
+            {record.avgMaxReturnPct !== '-' && <span className={returnClass(record.avgMaxReturnPct)}>평균 최대 {record.avgMaxReturnPct}</span>}
             {record.targetHitRate !== '-' && <span>목표가 도달 {record.targetHitRate}</span>}
-            {record.stopHitRate !== '-' && <span>손절 터치 {record.stopHitRate}</span>}
+            {record.stopHitRate !== '-' && <span>손절가 도달 {record.stopHitRate}</span>}
           </div>
-          {record.targetHitRate !== '-' && (
-            <div className="history-note">도달률 기준: {record.hitRateBasis}</div>
-          )}
+          {hasLevels && <div className="history-note">도달률은 가격을 설정한 기록만 집계합니다. {record.hitRateBasis}</div>}
           {record.avgExcessReturnPct !== '-' && (
             <div className="condition-track-summary">
-              <span>시장 평균 {record.avgBenchmarkReturnPct}</span>
+              <span>비교 지표 평균 {record.avgBenchmarkReturnPct}</span>
               <span className={returnClass(record.avgExcessReturnPct)}>
                 시장 대비 {record.avgExcessReturnPct}
               </span>
@@ -54,7 +61,9 @@ function ModeCard({ record }: { record: TrackRecordMode }) {
           )}
         </>
       ) : (
-        <div className="rank-table-empty">검증이 채워지면 성과가 표시됩니다.</div>
+        <div className="rank-table-empty">
+          {record.totalSignals ? '기준에 맞는 종가를 확인한 기록이 없습니다.' : '조회 기간에 포착 기록이 없습니다.'}
+        </div>
       )}
     </section>
   )
@@ -64,7 +73,8 @@ export default function TrackRecordPage() {
   const navigate = useNavigate()
   const [days, setDays] = useState<number>(30)
   const [data, setData] = useState<MemberTrackRecordResponse | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -81,15 +91,15 @@ export default function TrackRecordPage() {
       })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [days])
+  }, [days, attempt])
 
   return (
     <main className="search-home-page">
       <div className="history-page-head">
-        <button type="button" className="history-back-button" onClick={() => navigate('/')}>←</button>
+        <button type="button" className="history-back-button" aria-label="홈으로 이동" onClick={() => navigate('/')}>←</button>
         <div>
           <h1>성적표</h1>
-          <span>추천일 종가 진입 기준, 다음 거래일 결과입니다.</span>
+          <span>저장된 포착가와 모드별 종가를 비교합니다. 실제 계좌 수익률과는 다릅니다.</span>
         </div>
       </div>
 
@@ -98,6 +108,7 @@ export default function TrackRecordPage() {
           <button
             key={preset.days}
             type="button"
+            aria-pressed={preset.days === days}
             className={preset.days === days ? 'is-active' : ''}
             onClick={() => setDays(preset.days)}
           >
@@ -106,31 +117,34 @@ export default function TrackRecordPage() {
         ))}
       </div>
 
-      {error && <div className="condition-feed-status">{error}</div>}
-      {loading && <div className="rank-table-empty">성적표를 불러오는 중입니다.</div>}
+      {error && <div className="condition-feed-status" role="alert">
+        {error}
+        <div className="history-range-tabs">
+          <button type="button" onClick={() => setAttempt(value => value + 1)}>다시 조회</button>
+        </div>
+      </div>}
+      {loading && <div className="rank-table-empty" role="status">성적표를 불러오는 중입니다.</div>}
 
       {data && (
         <>
-          <section className="search-rank-card history-day-card">
+          <section className="search-rank-card history-day-card" aria-label="전체">
             <div className="rank-card-title-row history-day-title-row">
               <div className="rank-title-copy">
                 <h2>전체</h2>
                 <span>{data.from} ~ {data.to}</span>
               </div>
             </div>
-            {data.overall.verifiedCount > 0 ? (
+            <Coverage record={data.overall} />
+            {data.overall.verifiedCount > 0 && (
               <>
                 <div className="condition-track-summary">
-                  <span>검증 {data.overall.verifiedCount}건</span>
                   <span>승률 {data.overall.winRate}</span>
                   <span className={returnClass(data.overall.avgReturnPct)}>평균 {data.overall.avgReturnPct}</span>
                 </div>
                 <div className="history-note">
-                  전체는 기준이 다른 모드를 합친 값입니다. 단일 지표로 해석하지 마세요.
+                  전체는 측정 기간이 다른 모드의 검증 기록을 합친 값입니다. 미검증 기록은 승률과 평균에서 제외합니다.
                 </div>
               </>
-            ) : (
-              <div className="rank-table-empty">검증된 포착이 아직 없습니다.</div>
             )}
             {data.benchmarkLabel && <div className="history-note">{data.benchmarkLabel}</div>}
           </section>
@@ -142,8 +156,7 @@ export default function TrackRecordPage() {
       )}
 
       <p className="investment-notice">
-        투자 유의: 과거 성과는 미래 수익을 보장하지 않습니다. 본 기록은 투자 참고용 정보이며,
-        특정 종목의 매수/매도 추천이나 수익 보장을 의미하지 않습니다.
+        과거 성과는 미래 수익을 보장하지 않습니다. 이 기록은 투자 참고 자료이며 특정 종목의 매수·매도를 권하지 않습니다.
       </p>
     </main>
   )

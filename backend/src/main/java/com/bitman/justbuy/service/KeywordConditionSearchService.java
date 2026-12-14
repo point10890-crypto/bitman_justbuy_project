@@ -549,7 +549,8 @@ public class KeywordConditionSearchService {
             || !("KIS OpenAPI".equals(f.source())&&"REAL".equals(f.environment()) || kiwoomProvider(f.source(),f.environment()))) return false;
         try {
             LocalDate from=LocalDate.parse(f.fromDate()),to=LocalDate.parse(f.toDate()),today=LocalDate.now(KST);
-            return !from.isAfter(to) && java.time.temporal.ChronoUnit.DAYS.between(from,to)+1>=f.days()
+            return !from.isAfter(to) && (f.days()!=1 || from.equals(to))
+                && java.time.temporal.ChronoUnit.DAYS.between(from,to)+1>=f.days()
                 && !to.isAfter(today) && !to.isBefore(today.minusDays(7))
                 && (!spec.todayOnly() || to.equals(today));
         } catch (RuntimeException e) { return false; }

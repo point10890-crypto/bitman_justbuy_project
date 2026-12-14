@@ -12,6 +12,7 @@ import { DetectionEvidence } from '../components/app/DetectionEvidence'
 import { AgentMascot } from '../components/app/AgentMascot'
 import { KeywordSearchPanel } from '../components/app/KeywordSearchPanel'
 import { useSearchUpgrade } from '../hooks/useSearchUpgrade'
+import { ApiError } from '../api/subscriptionGate'
 import { searchKeywordStocks, type KeywordSearchResponse } from '../api/keywordSearchApi'
 import { formatConditionAsOf, formatKstDateKey, isConditionDateOnly, latestAnalysisPresentation } from '../lib/conditionPresentation'
 import './HomePage.css'
@@ -242,21 +243,35 @@ function ResultPanel({
   result: AnalysisResult | null
   onClose: () => void
 }) {
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const backRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const previous = document.activeElement
+    closeRef.current?.focus()
+    return () => { if (previous instanceof HTMLElement) previous.focus() }
+  }, [])
   return (
-    <div className="maker-analysis-panel">
+    <div className="maker-analysis-panel" role="dialog" aria-modal="true" aria-label="AI 종목 분석" onKeyDown={event => {
+      if (event.key === 'Escape') onClose()
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        const next = document.activeElement === closeRef.current ? backRef : closeRef
+        next.current?.focus()
+      }
+    }}>
       <div className="maker-analysis-sheet">
         <header>
-          <button type="button" onClick={onClose}>←</button>
+          <button ref={backRef} type="button" aria-label="돌아가기" onClick={onClose}>←</button>
           <div>
-            <strong>AI 조건검색 분석</strong>
+            <strong>AI 종목 분석</strong>
             <span>{query}</span>
           </div>
-          <button type="button" onClick={onClose}>닫기</button>
+          <button ref={closeRef} type="button" onClick={onClose}>닫기</button>
         </header>
 
         <div className="maker-analysis-body">
-          {loading && <div className="analysis-loading">AI 분석을 진행 중입니다. 보통 1~3분 정도 걸립니다.</div>}
-          {error && <div className="auth-error">{error}</div>}
+          {loading && <div className="analysis-loading" role="status">AI 분석 중입니다. 보통 1~3분이 걸립니다. 창을 닫아도 서버에서 분석이 계속될 수 있습니다.</div>}
+          {error && <div className="auth-error" role="alert">{error}</div>}
           {result && (
             <>
               <div className="analysis-meta">
@@ -264,10 +279,13 @@ function ResultPanel({
                 <span>{result.metadata.agentsSucceeded}/{result.metadata.agentsUsed} AI</span>
                 <span>{formatConditionAsOf(result.updatedAt) || '분석 시각 미확인'}</span>
               </div>
-              {result.metadata.agentsSucceeded < result.metadata.agentsUsed && (
+              {(result.metadata.agentsSucceeded === 0 || result.metadata.agentsSucceeded < result.metadata.agentsUsed) && (
                 <p className="condition-warning-strip" role="status">
                   {result.metadata.agentsSucceeded > 0 ? '일부 AI 응답만 반영된 분석입니다.' : '응답을 확인한 AI가 없습니다.'}
                 </p>
+              )}
+              {result.metadata.publicationStatus === 'EMPTY' && (
+                <p className="condition-warning-strip" role="status">검증을 마친 포착 종목이 없습니다.</p>
               )}
               {result.stockPicks?.length > 0 && (
                 <section className="analysis-pick-list">
@@ -279,6 +297,8 @@ function ResultPanel({
                         <strong>{pick.name}</strong>
                         <span>{pick.code}</span>
                         {pick.reason && <p>{pick.reason}</p>}
+                        {pick.financialSummary && <p>{pick.financialSummary}</p>}
+                        {pick.quoteSource && <p>시세 출처 {pick.quoteSource} · {formatConditionAsOf(pick.quoteCheckedAt ?? undefined) || '시세 확인 시각 미상'}</p>}
                       </div>
                       <em>{pick.action}</em>
                     </article>
@@ -308,7 +328,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   const [expandedEvidence, setExpandedEvidence] = useState<string | null>(null)
   const navigate = useNavigate()
   const { user } = useAuth()
-  const { result, loading, error, analyze, clear } = useAnalysis()
+  const { result, loading, error, analyze, clear } = useAnalysis({ serverOnly: true })
   const { data: mainConditions, loading: conditionsLoading, error: conditionsError, refetch } = useMainConditions(30_000)
   const { cards, refresh } = useHomeSectionRefresh(mainConditions)
   const locked = !hasAccess || mainConditions?.preview === true || !!(mainConditions?.tier && mainConditions.tier !== 'ACTIVE')
@@ -328,15 +348,21 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   }, [locked])
   const openPlans = () => navigate(plans, { state: { from: '/', renewal: !!expired } })
   const [query, setQuery] = useState('')
+  const [stockMode, setStockMode] = useState(false)
   const [activeQuery, setActiveQuery] = useState('')
   const [panelOpen, setPanelOpen] = useState(false)
   const [keywordPanelOpen, setKeywordPanelOpen] = useState(false)
   const [keywordRequest, setKeywordRequest] = useState({ query: '', id: 0 })
+  const [allowSearchUpgrade, setAllowSearchUpgrade] = useState(false)
   const [keywordResult, setKeywordResult] = useState<KeywordSearchResponse | null>(null)
   const [keywordLoading, setKeywordLoading] = useState(false)
   const [keywordError, setKeywordError] = useState<string | null>(null)
   // 검색 업그레이드: 같은 검색어를 AI 조건검색 엔진에도 보내 결과를 보강하거나 이어받는다.
-  const searchUpgrade = useSearchUpgrade(!locked && keywordPanelOpen ? keywordRequest.query : '', { result: keywordResult, loading: keywordLoading, error: keywordError }, keywordRequest.id)
+  const searchUpgrade = useSearchUpgrade(
+    !locked && keywordPanelOpen && allowSearchUpgrade ? keywordRequest.query : '',
+    { result: keywordResult, loading: keywordLoading, error: keywordError },
+    keywordRequest.id,
+  )
   const keywordGeneration = useRef(0)
   const keywordController = useRef<AbortController | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -350,6 +376,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   useEffect(() => {
     if (!locked) return
     setExpandedEvidence(null)
+    setStockMode(false)
     keywordGeneration.current++
     keywordController.current?.abort()
     setKeywordPanelOpen(false)
@@ -358,11 +385,13 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
     clear()
   }, [locked, clear])
 
-  const runAnalysis = (analysisQuery: string, mode?: string) => {
+  const runAnalysis = (analysisQuery: string) => {
     if (locked) return openPlans()
+    if (loading || panelOpen) return
     setActiveQuery(analysisQuery)
     setPanelOpen(true)
-    analyze(analysisQuery, mode)
+    // Section GETs are category-wide. Only a live query can target the selected stock.
+    void analyze(analysisQuery, '분석해줘')
   }
 
   const runKeywordSearch = async (rawQuery: string) => {
@@ -374,6 +403,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
     const controller = new AbortController()
     keywordController.current = controller
     setKeywordRequest({ query: searchQuery, id: request })
+    setAllowSearchUpgrade(true)
     setKeywordPanelOpen(true)
     setKeywordLoading(true)
     setKeywordResult(null)
@@ -383,6 +413,8 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       if (request === keywordGeneration.current) setKeywordResult(data)
     } catch (err) {
       if (request === keywordGeneration.current && !controller.signal.aborted) {
+        // A rejected request is not a signal to retry it through another engine.
+        if (err instanceof ApiError && [401, 403, 429].includes(err.status)) setAllowSearchUpgrade(false)
         setKeywordError(err instanceof Error ? err.message : '실데이터를 조회하지 못했습니다. 잠시 후 다시 검색해 주세요.')
       }
     } finally {
@@ -392,7 +424,10 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
 
   const handleSearch = (event: FormEvent) => {
     event.preventDefault()
-    void runKeywordSearch(query)
+    if (locked) return openPlans()
+    if (!query.trim()) return searchInputRef.current?.focus()
+    if (stockMode) runAnalysis(`${query.trim()} 종목 분석`)
+    else void runKeywordSearch(query)
   }
 
   const closeKeywordPanel = () => {
@@ -419,23 +454,20 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
     if (section.id !== 'alerts') void refresh(section.id)
   }
 
-  const runUsageEndpoint = () => {
-    runAnalysis('BitMan 오늘 뭐사 앱 이용방법: 단타, 스윙, 주도주, 테마주, 종목 알림이, 구독 신청 흐름을 처음 쓰는 이용자에게 간단히 안내', '분석해줘')
-  }
-
   const runThemeEndpoint = () => {
     const themeSection = sections.find(section => section.id === 'themes')
     if (themeSection) loadConditionEndpoint(themeSection)
   }
 
   const runStockEndpoint = () => {
-    const nextQuery = query.trim()
-    runAnalysis(nextQuery ? `${nextQuery} 종목 분석` : '오늘 관심 종목 분석', '분석해줘')
+    if (locked) return openPlans()
+    setStockMode(true)
+    searchInputRef.current?.focus()
   }
 
   const runQuickAction = (action: string) => {
     if (!action) return
-    if (action === 'usage') runUsageEndpoint()
+    if (action === 'usage') window.location.assign(guides.search.path)
     if (action === 'theme') runThemeEndpoint()
     if (action === 'stock') runStockEndpoint()
   }
@@ -559,6 +591,10 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
           <p>{locked
             ? '지금은 미리보기입니다. 조건검색과 종목별 분석은 이용권 승인 후 열립니다.'
             : '관심 종목이나 조건을 입력하고, 포착 시각과 실제 검출 근거를 확인하세요.'}</p>
+          {!locked && <div className="home-search-modes" role="group" aria-label="검색 방식">
+            <button type="button" aria-pressed={!stockMode} onClick={() => setStockMode(false)}>조건으로 찾기</button>
+            <button type="button" aria-pressed={stockMode} onClick={runStockEndpoint}>AI 종목 분석</button>
+          </div>}
           <form className="maker-search-box" onSubmit={handleSearch} role="search">
             <span className="agent-search-icon" aria-hidden="true" />
             <input
@@ -566,19 +602,22 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
               aria-label="분석할 종목명 또는 조건"
               value={query}
               onChange={event => setQuery(event.target.value)}
-              placeholder="종목·조건 검색"
+              aria-describedby={stockMode ? 'stock-request-note' : undefined}
+              placeholder={stockMode ? '종목명과 궁금한 내용' : '종목·조건 검색'}
               maxLength={200}
             />
-            <button type="submit">{locked ? '이용권 보기' : 'AI 조건검색'}</button>
+            <button type="submit" disabled={!locked && (!query.trim() || loading)}>{locked ? '이용권 보기' : stockMode ? '분석 실행' : 'AI 조건검색'}</button>
           </form>
-          <div className="keyword-search-examples" aria-label="조건검색 예시">
+          {stockMode ? <p className="stock-request-note" id="stock-request-note">
+            종목명과 궁금한 내용을 입력하세요. 새 분석을 실행하면 일일 분석 횟수가 차감됩니다.
+          </p> : <div className="keyword-search-examples" aria-label="조건검색 예시">
             {keywordExamples.map(example => (
               <button key={example} type="button" onClick={() => {
                 setQuery(example)
                 void runKeywordSearch(example)
               }}>{example}</button>
             ))}
-          </div>
+          </div>}
         </div>
         <div className="agent-welcome-art">
           <div className="agent-orbit" aria-hidden="true" />
@@ -643,7 +682,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       <div className="agent-section-heading">
         <div><h2>조건별 관심 종목</h2><p>{locked
           ? '구독 후 개별 종목의 검출 근거를 펼쳐 볼 수 있습니다.'
-          : '종목을 누르면 저장된 근거를 확인할 수 있습니다. 추가 AI 분석은 별도로 실행합니다.'}</p></div>
+          : '종목을 누르면 저장된 근거를 확인할 수 있습니다. 추가 AI 분석 실행 시 일일 분석 횟수가 차감될 수 있습니다.'}</p></div>
         <a href={guides.evidence.path}>근거 읽는 법</a>
       </div>
       <div className="agent-condition-grid">
@@ -727,7 +766,10 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
               </button>
               {!locked && row.signal && expandedEvidence === `${section.id}-${row.code || row.name}` &&
                 <DetectionEvidence signal={row.signal} basisAt={observation ? section.asOf : undefined}
-                  onAnalyze={() => runAnalysis(`${row.name} ${section.title} 상세 분석`, !section.mode || section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
+                  onAnalyze={() => {
+                    const stock = /^\d{6}$/.test(row.code) ? `${row.name} (${row.code})` : row.name
+                    runAnalysis(`${stock} ${section.title} 상세 분석`)
+                  }} />}
               </Fragment>
               )
             })}
@@ -773,8 +815,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       </div>
 
       <div className="home-action-grid">
-        {locked ? <a href={guides.search.path}>앱 이용방법</a>
-          : <button type="button" onClick={runUsageEndpoint}>앱 이용방법</button>}
+        <a href={guides.search.path}>앱 이용방법</a>
         <a className="contact-tile" href="https://open.kakao.com/o/sJVLbWUe" target="_blank" rel="noreferrer">
           <span className="kakao-mark kakao-mark-small">톡</span>
           <span>문의하기</span>

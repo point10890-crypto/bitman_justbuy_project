@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -51,7 +52,28 @@ public class LiveAnalysisQuotaService {
      * @return 성공하면 true. 이미 한도를 다 쓴 경우 false (이때는 소비하지 않는다).
      */
     public boolean tryConsume(UUID userId) {
-        if (userId == null) return false;
+        return reserve(userId).isPresent();
+    }
+
+    /** Holds the original day's counter so even a late release cannot affect tomorrow. */
+    public static final class Reservation {
+        private final AtomicInteger counter;
+        private boolean released;
+
+        private Reservation(AtomicInteger counter) {
+            this.counter = counter;
+        }
+
+        public synchronized void releaseBeforeAi() {
+            if (!released) {
+                counter.decrementAndGet();
+                released = true;
+            }
+        }
+    }
+
+    public Optional<Reservation> reserve(UUID userId) {
+        if (userId == null) return Optional.empty();
         LocalDate today = LocalDate.now(KST);
 
         DailyCount counter = counters.compute(userId, (key, existing) ->
@@ -65,10 +87,10 @@ public class LiveAnalysisQuotaService {
             int used = counter.used().get();
             if (used >= limit) {
                 log.info("[LiveQuota] 한도 초과: userId={}, used={}/{}", userId, used, limit);
-                return false;
+                return Optional.empty();
             }
             if (counter.used().compareAndSet(used, used + 1)) {
-                return true;
+                return Optional.of(new Reservation(counter.used()));
             }
         }
     }

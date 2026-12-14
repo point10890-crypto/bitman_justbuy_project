@@ -311,3 +311,13 @@ describe('required flow readiness presentation', () => {
     expect(screen.queryByText('수급 조건 조회 실패')).toBeNull()
   })
 })
+
+it('offers the advertised edit action for unsupported terms from the direct source', () => {
+  const onEdit = vi.fn()
+  const unsupported = { ...result, verificationMode: 'KIS_RULES' as const, outcome: 'UNSUPPORTED' as const,
+    unsupportedTerms: ['추가 조건'], matches: [] }
+  render(<KeywordSearchPanel query={result.query} result={unsupported} loading={false}
+    error={null} onClose={vi.fn()} onEdit={onEdit} />)
+  fireEvent.click(screen.getByRole('button', { name: '검색 조건 수정' }))
+  expect(onEdit).toHaveBeenCalledTimes(1)
+})

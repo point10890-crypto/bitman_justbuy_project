@@ -20,6 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -68,13 +70,64 @@ class MemberTrackRecordServiceTest {
     void unverifiedRecordsAreExcludedNotCountedAsZero() {
         // 수익률이 아직 안 채워진 레코드를 0% 로 세면 평균이 실제보다 좋아 보인다
         AnalysisTrackRecord pending = record(TODAY.minusDays(1), null, null, false, false);
-        stub("FLOW_LEADER", record(TODAY.minusDays(2), 4.0, 4.0, false, false), pending);
+        AnalysisTrackRecord verified = record(TODAY.minusDays(2), null, null, false, false);
+        verified.setReturn1d(4.0);
+        stub("FLOW_LEADER", verified, pending);
 
         ModeRecord leaders = service().getTrackRecord(30).modes().stream()
             .filter(m -> m.mode().equals("FLOW_LEADER")).findFirst().orElseThrow();
 
+        assertThat(leaders.totalSignals()).isEqualTo(2);
         assertThat(leaders.verifiedCount()).isEqualTo(1);
         assertThat(leaders.avgReturnPct()).isEqualTo("+4.00%");
+    }
+
+    @Test
+    void includesTodayExactlyOnceInEachCalendarRange() {
+        var service = service();
+        for (int days : List.of(1, 30, 90)) {
+            var result = service.getTrackRecord(days);
+            LocalDate to = LocalDate.parse(result.to());
+            LocalDate from = to.minusDays(days - 1L);
+            assertThat(result.from()).isEqualTo(from.toString());
+            verify(repository).findByModeAndAnalysisDateBetweenOrderByAnalysisDateDescCreatedAtDesc(
+                "BREAKOUT", from, to);
+        }
+    }
+
+    @Test
+    void ordinaryNextDayPricesCannotSubstituteForMissingCloseChecks() {
+        var pending = record(TODAY.minusDays(2), null, null, false, false);
+        pending.setReturn1d(7.0);
+        stub("BREAKOUT", pending);
+        stub("JONGGA_V2", pending);
+
+        var result = service().getTrackRecord(30);
+
+        assertThat(result.overall().totalSignals()).isEqualTo(2);
+        assertThat(result.overall().verifiedCount()).isZero();
+        assertThat(result.overall().winRate()).isEqualTo("-");
+        assertThat(result.note()).contains("포착 기록은 있지만");
+        assertThat(result.benchmarkLabel()).isNull();
+        verify(benchmark, never()).series(anyString(), any(), any());
+    }
+
+    @Test
+    void eachModeUsesOnlyItsOwnObservationWindow() {
+        var sample = record(TODAY.minusDays(3), -2.0, null, false, false);
+        sample.setReturn1d(4.0);
+        stub("BREAKOUT", sample);
+        stub("REVERSAL_EDGE", sample);
+        stub("FLOW_LEADER", sample);
+        stub("CATALYST_BURST", sample);
+
+        var result = service().getTrackRecord(30);
+
+        assertThat(result.modes()).extracting(ModeRecord::avgReturnPct)
+            .containsExactly("-2.00%", "+4.00%", "+4.00%", "+4.00%", "-");
+        assertThat(result.overall().winRate()).isEqualTo("75%");
+        assertThat(result.overall().avgReturnPct()).isEqualTo("+2.50%");
+        verify(benchmark, never()).series(anyString(), any(), any());
     }
 
     @Test
@@ -87,6 +140,7 @@ class MemberTrackRecordServiceTest {
         ModeRecord jongga = service().getTrackRecord(30).modes().stream()
             .filter(m -> m.mode().equals("JONGGA_V2")).findFirst().orElseThrow();
 
+        assertThat(jongga.totalSignals()).isEqualTo(2);
         assertThat(jongga.verifiedCount()).isEqualTo(1);
         assertThat(jongga.avgReturnPct()).isEqualTo("+2.00%");
     }
@@ -110,7 +164,8 @@ class MemberTrackRecordServiceTest {
             next, new KisApiService.DailyOhlc(next, 101, 101, 101, 101, 1L)   // 시장 +1.00%
         );
         when(benchmark.series(anyString(), any(), any())).thenReturn(series);
-        stub("JONGGA_V2", record(d, 5.0, 6.0, false, false));   // 종목 +5.00%
+        stub("JONGGA_V2", record(d, 5.0, 6.0, false, false),
+            record(next, -1.0, 1.0, false, false)); // 다음 세션의 벤치마크가 없는 표본도 전체에는 포함
 
         MemberTrackRecordResponse res = new MemberTrackRecordService(repository, benchmark).getTrackRecord(30);
         ModeRecord breakout = res.modes().stream().filter(m -> m.mode().equals("JONGGA_V2")).findFirst().orElseThrow();
@@ -118,7 +173,9 @@ class MemberTrackRecordServiceTest {
         assertThat(breakout.avgBenchmarkReturnPct()).isEqualTo("+1.00%");
         assertThat(breakout.avgExcessReturnPct()).isEqualTo("+4.00%");
         assertThat(breakout.marketBeatRate()).isEqualTo("100%");
-        assertThat(res.benchmarkLabel()).isNotNull();
+        assertThat(breakout.verifiedCount()).isEqualTo(2);
+        assertThat(res.benchmarkLabel()).contains("2건 중 1건");
+        verify(benchmark).series(anyString(), any(), any());
     }
 
     @Test

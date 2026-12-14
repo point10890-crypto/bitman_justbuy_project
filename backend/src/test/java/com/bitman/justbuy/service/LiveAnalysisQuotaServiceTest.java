@@ -14,6 +14,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LiveAnalysisQuotaServiceTest {
 
     @Test
+    void releasingTheSameReservationTwiceProtectsOtherRequests() {
+        LiveAnalysisQuotaService service = new LiveAnalysisQuotaService();
+        UUID user = UUID.randomUUID();
+        var reservation = service.reserve(user).orElseThrow();
+        assertThat(service.tryConsume(user)).isTrue();
+        reservation.releaseBeforeAi();
+        reservation.releaseBeforeAi();
+        assertThat(service.remaining(user)).isEqualTo(service.quota() - 1);
+    }
+
+    @Test
     void allowsUpToDailyQuotaThenBlocks() {
         LiveAnalysisQuotaService service = new LiveAnalysisQuotaService();
         UUID user = UUID.randomUUID();

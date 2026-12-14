@@ -408,6 +408,10 @@ export function KeywordSearchPanel({ query, loading, error, result, onClose, onE
                 </button>
               )}
               {showKeywordResult && <KeywordBody result={result} upgrade={upgrade} />}
+              {onEdit && upgrade?.status !== 'blocked' && !upgrading && !loading
+                && (result?.outcome === 'UNSUPPORTED' || !!result?.unsupportedTerms.length) && (
+                <button className="keyword-edit-button" type="button" onClick={onEdit}>검색 조건 수정</button>
+              )}
             </>
           )}
         </div>

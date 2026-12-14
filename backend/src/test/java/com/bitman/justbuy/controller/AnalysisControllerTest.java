@@ -81,6 +81,35 @@ class AnalysisControllerTest {
             .contains(ConditionRunEventType.CACHE_HIT, ConditionRunEventType.COMPLETED);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"quote", "busy", "duplicate"})
+    void rejectedRequestsBeforeAiDoNotSpendMembersQuota(String cause) {
+        UUID userId = allowProUser();
+        when(conditionSearchPipeline.isValidMode("분석해줘")).thenReturn(true);
+        when(jobManager.createJob(userId)).thenReturn("no-quote");
+        RuntimeException failure = switch (cause) {
+            case "busy" -> new com.bitman.justbuy.service.AnalysisService.AnalysisBusyException("요청 대기");
+            case "duplicate" -> new com.bitman.justbuy.service.AnalysisService.DuplicateAnalysisException("중복");
+            default -> new com.bitman.justbuy.service.StockQuoteUnavailableException("시세 확인 불가");
+        };
+        when(conditionSearchPipeline.runLiveAnalysis("가상종목 (123451)", "분석해줘")).thenThrow(failure);
+        controller.liveAnalysis(userId, new AnalysisRequest("가상종목 (123451)", "분석해줘"));
+        verify(jobManager, timeout(3000)).markError("no-quote", failure.getMessage());
+        assertThat(quotaService.remaining(userId)).isEqualTo(quotaService.quota());
+    }
+
+    @Test
+    void agentFailureCannotBeUsedToBypassUsageLimit() {
+        UUID userId = allowProUser();
+        when(conditionSearchPipeline.isValidMode("분석해줘")).thenReturn(true);
+        when(jobManager.createJob(userId)).thenReturn("ai-error");
+        when(conditionSearchPipeline.runLiveAnalysis("가상종목 (123451)", "분석해줘"))
+            .thenThrow(new IllegalStateException("AI 응답 실패"));
+        controller.liveAnalysis(userId, new AnalysisRequest("가상종목 (123451)", "분석해줘"));
+        verify(jobManager, timeout(3000)).markError("ai-error", "AI 응답 실패");
+        assertThat(quotaService.remaining(userId)).isEqualTo(quotaService.quota() - 1);
+    }
+
     @Test
     void liveAnalysisAcceptedResponseIncludesRunIdAndCompletesRun() {
         UUID userId = allowProUser();

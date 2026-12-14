@@ -43,6 +43,7 @@ it('opens stored detection evidence without starting another AI analysis', () =>
   expect(panel.getAllByText('미확인').length).toBeGreaterThan(0)
   fireEvent.click(panel.getByRole('button', { name: '추가 AI 분석' }))
   expect(analyzeMock).toHaveBeenCalledTimes(1)
+  expect(analyzeMock).toHaveBeenCalledWith('MAIN_0850 (005930) 단타 상세 분석', '분석해줘')
 })
 beforeEach(() => {
   vi.clearAllMocks()

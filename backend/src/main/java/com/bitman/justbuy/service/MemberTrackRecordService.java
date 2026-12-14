@@ -10,7 +10,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -21,8 +20,8 @@ import java.util.Map;
  * <p>이미 쌓여 있는 {@link AnalysisTrackRecord} 를 모드·기간으로 묶어 승률·평균수익·
  * 시장 대비 초과수익을 낸다. 새로 수집하는 데이터는 없다 — 화면이 없었을 뿐이다.
  *
- * <p>수익률 기준은 모드마다 다르게 채워진다. 종가매매는 익일 종가({@code closeReturn}),
- * 나머지 모드는 가격 갱신 잡이 과거 일봉으로 채우는 {@code return1d} 다.
+ * <p>단타 당일 종가와 종가매매 익일 종가는 각 모드의 {@code closeReturn}으로 측정한다.
+ * 스윙·주도주·테마주는 일봉 갱신 잡에서 계산한 {@code return1d}를 쓴다.
  */
 @Service
 @Transactional(readOnly = true)
@@ -69,29 +68,33 @@ public class MemberTrackRecordService {
     public MemberTrackRecordResponse getTrackRecord(Integer daysParam) {
         int days = daysParam == null ? DEFAULT_DAYS : Math.max(1, Math.min(daysParam, MAX_DAYS));
         LocalDate to = LocalDate.now(KST);
-        LocalDate from = to.minusDays(days);
-
-        // 벤치마크는 구간 전체를 한 번만 조회한다. 레코드마다 부르면 KIS 레이트리밋에 걸린다.
-        Map<LocalDate, KisApiService.DailyOhlc> benchmark = benchmarkService == null
-            ? Map.of()
-            : benchmarkService.series(MarketBenchmarkService.KOSPI_PROXY, from, to);
+        // Spring Data Between은 양 끝을 모두 포함한다.
+        LocalDate from = to.minusDays(days - 1L);
 
         List<ModeRecord> modes = new ArrayList<>();
         List<Sample> all = new ArrayList<>();
+        int totalSignals = 0;
+        int comparable = 0;
 
         for (ModeSpec spec : MODE_SPECS) {
-            List<Sample> samples = samplesFor(spec, from, to, benchmark);
+            List<AnalysisTrackRecord> records = repository
+                .findByModeAndAnalysisDateBetweenOrderByAnalysisDateDescCreatedAtDesc(spec.mode(), from, to);
+            totalSignals += records.size();
+            List<Sample> samples = samplesFor(spec, records, from, to);
+            if (spec.benchmarkComparable()) comparable += samples.size();
             all.addAll(samples);
-            modes.add(aggregate(spec, samples));
+            modes.add(aggregate(spec, records.size(), samples));
         }
 
         // 전체는 기준이 다른 모드를 합친 값이라 단일 지표로 읽히면 안 된다. 라벨로 명시한다.
         ModeRecord overall = aggregate(
-            new ModeSpec("ALL", "전체", "모드별 기준 혼합", "모드별 기준 혼합", false), all);
-        String benchmarkLabel = benchmark.isEmpty() ? null : "KOSPI200 ETF 대비";
+            new ModeSpec("ALL", "전체", "모드별 기준 혼합", "모드별 기준 혼합", false), totalSignals, all);
+        long compared = all.stream().filter(sample -> sample.excess() != null).count();
+        String benchmarkLabel = compared == 0 ? null
+            : "종가매매 검증 " + comparable + "건 중 " + compared + "건을 KOSPI200 ETF와 비교했습니다.";
 
         return new MemberTrackRecordResponse(
-            from.toString(), to.toString(), days, modes, overall, benchmarkLabel, note(overall, benchmark.isEmpty()));
+            from.toString(), to.toString(), days, modes, overall, benchmarkLabel, note(overall, comparable > 0 && compared == 0));
     }
 
     private static String note(ModeRecord overall, boolean benchmarkMissing) {
@@ -99,35 +102,32 @@ public class MemberTrackRecordService {
             return "해당 기간에 기록된 포착이 없습니다.";
         }
         if (overall.verifiedCount() == 0) {
-            return "포착 기록은 있으나 익일 성과 검증이 아직 채워지지 않았습니다.";
+            return "포착 기록은 있지만 아직 해당 기간의 성과를 확인할 수 없습니다. 미검증 기록은 승률과 평균에서 제외합니다.";
         }
         // 모드마다 수익률 기준이 다르므로 한 문장으로 뭉뚱그리지 않는다.
-        String base = "모드마다 성과 기준이 다릅니다. 각 카드의 기준 표기를 함께 확인하세요."
-            + " 시장 대비 초과수익은 진입·청산 구간이 벤치마크와 일치하는 종가매매에만 표시됩니다."
-            + " 기간별 종가 추적 기준 변경 전 기록은 당시 저장된 계산값이며, 새로운 측정 기준으로 검증된 값이 아닙니다."
-            + " 과거 성과는 미래 수익을 보장하지 않습니다.";
-        return benchmarkMissing ? base + " 현재 시장 지수 조회에 실패해 초과수익은 표시하지 않습니다." : base;
+        String base = "승률은 검증된 포착 중 수익률이 양수인 비율입니다. 보합도 분모에 포함합니다."
+            + " 시장 비교는 같은 기간의 자료가 있는 종가매매에만 표시합니다."
+            + " 과거 측정 기준이 바뀌기 전 기록에는 당시 계산값이 포함됩니다.";
+        return benchmarkMissing ? base + " 현재 비교 가능한 시장 자료가 없습니다." : base;
     }
 
     /** 집계에 쓸 수 있게 정제된 레코드 1건. */
     private record Sample(double ret, Double excess, boolean hitTarget, boolean hitStop,
                           boolean hasTarget, boolean hasStop, Double maxReturn) {}
 
-    private List<Sample> samplesFor(ModeSpec spec, LocalDate from, LocalDate to,
-                                    Map<LocalDate, KisApiService.DailyOhlc> benchmark) {
-        List<AnalysisTrackRecord> records =
-            repository.findByModeAndAnalysisDateBetweenOrderByAnalysisDateDescCreatedAtDesc(spec.mode(), from, to);
-
+    private List<Sample> samplesFor(ModeSpec spec, List<AnalysisTrackRecord> records,
+                                    LocalDate from, LocalDate to) {
         List<Sample> samples = new ArrayList<>();
+        // 비교 가능한 수익률이 있을 때만 해당 기간의 일봉을 한 번 조회한다.
+        Map<LocalDate, KisApiService.DailyOhlc> benchmark = null;
         for (AnalysisTrackRecord record : records) {
-            Double ret = primaryReturn(record);
-            if (ret == null || !Double.isFinite(ret)) continue;
-            // 하루에 나올 수 없는 수익률은 액면분할 등으로 기준이 어긋난 값이다. 성과로 세지 않는다.
-            if (Math.abs(ret) > DAILY_PRICE_LIMIT_PCT) continue;
+            Double ret = primaryReturn(spec, record);
+            if (ret == null || !Double.isFinite(ret) || Math.abs(ret) > DAILY_PRICE_LIMIT_PCT) continue;
 
             Double excess = null;
             // 창이 맞는 모드에서만 초과수익을 낸다.
-            if (spec.benchmarkComparable() && !benchmark.isEmpty() && record.getAnalysisDate() != null) {
+            if (spec.benchmarkComparable() && benchmarkService != null && record.getAnalysisDate() != null) {
+                if (benchmark == null) benchmark = benchmarkService.series(MarketBenchmarkService.KOSPI_PROXY, from, to);
                 Double market = MarketBenchmarkService
                     .nextSessionReturnPct(benchmark, record.getAnalysisDate()).orElse(null);
                 if (market != null) excess = round2(ret - market);
@@ -153,16 +153,18 @@ public class MemberTrackRecordService {
         return entry != null && entry > 0 && stop != null && stop > 0 && stop < entry;
     }
 
-    /** 종가매매는 closeReturn, 나머지 모드는 return1d 로 채워진다. */
-    private static Double primaryReturn(AnalysisTrackRecord record) {
-        if (record.getCloseReturn() != null) return record.getCloseReturn();
-        return record.getReturn1d();
+    // 일반 가격 갱신 잡은 단타에도 다음 거래일 수익률을 채운다. 당일 종가가 없을 때 이를 대신 쓰면 안 된다.
+    private static Double primaryReturn(ModeSpec spec, AnalysisTrackRecord record) {
+        return switch (spec.mode()) {
+            case "BREAKOUT", "JONGGA_V2" -> record.getCloseReturn();
+            default -> record.getReturn1d();
+        };
     }
 
-    private ModeRecord aggregate(ModeSpec spec, List<Sample> samples) {
+    private ModeRecord aggregate(ModeSpec spec, int totalSignals, List<Sample> samples) {
         if (samples.isEmpty()) {
             return new ModeRecord(spec.mode(), spec.title(), spec.returnBasis(), spec.hitRateBasis(),
-                0, 0, 0, 0, "-", "-", "-", "-", "-", "-", "-", "-");
+                totalSignals, 0, 0, 0, "-", "-", "-", "-", "-", "-", "-", "-");
         }
 
         int wins = 0, losses = 0, targetHits = 0, stopHits = 0, beats = 0;
@@ -189,7 +191,7 @@ public class MemberTrackRecordService {
         int n = samples.size();
         return new ModeRecord(
             spec.mode(), spec.title(), spec.returnBasis(), spec.hitRateBasis(),
-            n,            // 총 포착 건수는 검증된 건수와 같은 값만 정직하게 셀 수 있다
+            totalSignals,
             n,
             wins,
             losses,

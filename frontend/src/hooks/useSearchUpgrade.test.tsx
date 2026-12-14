@@ -79,6 +79,7 @@ it('does not reinterpret an exact stock-name lookup as an unrelated daily strate
   const { result } = renderHook(() => useSearchUpgrade('삼성전자', { result: keyword, loading: false, error: null }))
   await tick()
   expect(result.current).toMatchObject({ status: 'done', mode: 'keyword', backtest: null })
+  expect(requestPaths(fetchMock)).not.toContain('/api/engine/translate')
   expect(requestPaths(fetchMock)).not.toContain('/api/engine/screen')
   expect(requestPaths(fetchMock)).not.toContain('/api/engine/backtest')
 })
@@ -506,4 +507,24 @@ it('shows a verified search while optional risk loads and cancels its request wh
   expect(firstRisk?.[1]?.signal?.aborted).toBe(true)
   await tick()
   expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/api/engine/translate'))).toHaveLength(2)
+})
+
+it.each([
+  { query: '다른 요청' },
+  { progress: { ...progress, id: 'different-progress' } },
+  { flowCoverage: null },
+  { flowCoverage: { requestedCount: 4, availableCount: 1, pendingCount: 0, unavailableCount: 0 } },
+  { flowCoverage: { requestedCount: 3, availableCount: 3, pendingCount: 0, unavailableCount: 0 } },
+])('does not replace confirmed matches with inconsistent progress data: %j', async extra => {
+  const initial = pending()
+  const fetchMock = routes(initial, () => ({ ...complete(['000001']), ...extra }))
+  vi.stubGlobal('fetch', fetchMock)
+  const { result } = renderHook(() => useSearchUpgrade(initial.query, { result: initial, loading: false, error: null }))
+  await tick()
+  await tick(60_000)
+  const final = result.current
+  if (final.status !== 'done' || final.mode !== 'keyword') throw new Error('Expected keyword search')
+  expect(final.updatedResult).toBeUndefined()
+  expect(final.trackingError).toBeTruthy()
+  expect(requestPaths(fetchMock).filter(url => url.endsWith('/keyword-search/progress'))).toHaveLength(1)
 })

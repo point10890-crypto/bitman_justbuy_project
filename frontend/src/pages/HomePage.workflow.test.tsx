@@ -172,3 +172,42 @@ it('labels alert prices correctly and only starts extra analysis after a separat
   fireEvent.click(card.getByRole('button', { name: '추가 AI 분석' }))
   expect(analyze).toHaveBeenCalledWith('알림 종목 알림이 상세 분석', '분석해줘')
 })
+
+it('opens stock analysis from the menu without spending quota and submits only an explicit question', () => {
+  render(tree())
+  fireEvent(window, new CustomEvent('bitman:home-action', { detail: 'stock' }))
+  const input = screen.getByRole('textbox', { name: '분석할 종목명 또는 조건' })
+  expect(document.activeElement).toBe(input)
+  expect(screen.getByText(/새 분석을 실행하면 일일 분석 횟수/)).toBeTruthy()
+  fireEvent.submit(screen.getByRole('search'))
+  expect(analyze).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: '  테스트전자 수급  ' } })
+  fireEvent.click(screen.getByRole('button', { name: '분석 실행' }))
+  expect(analyze).toHaveBeenCalledTimes(1)
+  expect(analyze).toHaveBeenCalledWith('테스트전자 수급 종목 분석', '분석해줘')
+  const dialog = screen.getByRole('dialog', { name: 'AI 종목 분석' })
+  fireEvent.keyDown(dialog, { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('keeps instructions free and separates a selected stock analysis from the category results', () => {
+  render(tree())
+  expect(screen.getByRole('link', { name: '앱 이용방법' }).getAttribute('href')).toMatch(/^\/guide/)
+  for (const name of ['단타', '스윙', '주도주', '테마주']) {
+    const panel = within(screen.getByRole('region', { name }))
+    fireEvent.click(panel.getByRole('button', { name: /검출 근거 펼치기/ }))
+    fireEvent.click(panel.getByRole('button', { name: '추가 AI 분석' }))
+    expect(analyze).toHaveBeenLastCalledWith(expect.stringContaining(name + ' 상세 분석'), '분석해줘')
+    fireEvent.click(screen.getByRole('button', { name: '닫기' }))
+  }
+  expect(analyze).toHaveBeenCalledTimes(4)
+})
+
+it.each([401, 403, 429])('does not submit a fallback engine request on a denied search (%i)', async status => {
+  const network = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: '다시 로그인하세요.' }), { status }))
+  vi.stubGlobal('fetch', network)
+  render(tree())
+  fireEvent.click(screen.getByRole('button', { name: '급등 후 눌림목 반등 종목' }))
+  expect(await screen.findByText('다시 로그인하세요.')).toBeTruthy()
+  expect(network).toHaveBeenCalledTimes(1)
+})

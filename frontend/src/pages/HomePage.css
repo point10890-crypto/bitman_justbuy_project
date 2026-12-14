@@ -66,6 +66,31 @@
   border-radius: 12px;
   background: #0d1116;
 }
+.agent-home .home-search-modes {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px;
+  margin: 0 0 10px;
+}
+.agent-home .home-search-modes button {
+  min-height: 38px;
+  padding: 6px 14px;
+  color: #bdc5d0;
+  border-radius: 8px;
+  font-weight: 650;
+  font-size: 13px;
+}
+.agent-home .home-search-modes button[aria-pressed="true"] {
+  background: #343024;
+  color: var(--agent-gold);
+}
+.agent-home .agent-welcome-copy > .stock-request-note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #c5cbd4;
+}
+.agent-home .maker-search-box button:disabled { cursor: default; opacity: .65; }
 .agent-home .maker-search-box:focus-within { border-color: var(--agent-gold); }
 .agent-home .agent-search-icon {
   width: 14px;
@@ -99,6 +124,10 @@
 .agent-home .keyword-search-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
 .agent-home .keyword-search-examples button { padding: 5px 9px; border: 1px solid #393e46; border-radius: 6px; background: #191e24; color: #aeb8c5; font-size: 11px; line-height: 1.45; }
 .agent-home .keyword-search-examples button:hover { border-color: #8b7947; color: #e9d893; }
+.agent-home .maker-analysis-panel { grid-template-columns: minmax(0, 1fr); }
+.agent-home .maker-analysis-sheet header > div { min-width: 0; }
+.agent-home .maker-analysis-sheet header span,
+.agent-home .maker-analysis-body { overflow-wrap: anywhere; }
 .agent-home .keyword-search-panel .maker-analysis-sheet { max-width: 880px; }
 .agent-home .keyword-search-panel header { grid-template-columns: minmax(0, 1fr) auto; }
 .agent-home .keyword-search-body { display: flex; flex-direction: column; gap: 16px; }

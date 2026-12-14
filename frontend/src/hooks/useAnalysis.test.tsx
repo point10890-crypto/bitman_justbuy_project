@@ -94,3 +94,22 @@ describe('analysis request ownership', () => {
     expect(result.current.result?.content).toBe('NEW')
   })
 })
+
+it('uses server authorization for home stock reports and cancels the request on close', async () => {
+  clearAllCache()
+  setCache('shared', '분석해줘', response('OTHER_MEMBER'))
+  const pending = deferred<AnalysisResponse>()
+  vi.mocked(fetchLiveAnalysis).mockReset().mockReturnValueOnce(pending.promise)
+  const { result, unmount } = renderHook(() => useAnalysis({ serverOnly: true }))
+  let run!: Promise<unknown>
+  act(() => { run = result.current.analyze('shared', '분석해줘') })
+  expect(result.current.result).toBeNull()
+  expect(fetchLiveAnalysis).toHaveBeenCalledTimes(1)
+  const signal = vi.mocked(fetchLiveAnalysis).mock.calls[0][3]
+  act(() => result.current.clear())
+  expect(signal?.aborted).toBe(true)
+  await act(async () => { pending.resolve(response('LATE')); await run })
+  expect(result.current.result).toBeNull()
+  unmount()
+  clearAllCache()
+})

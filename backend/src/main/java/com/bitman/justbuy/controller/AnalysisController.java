@@ -9,9 +9,11 @@ import com.bitman.justbuy.condition.run.ConditionRunTrigger;
 import com.bitman.justbuy.repository.UserRepository;
 import com.bitman.justbuy.service.AsyncJobManager;
 import com.bitman.justbuy.service.AnalysisOutcome;
+import com.bitman.justbuy.service.AnalysisService;
 import com.bitman.justbuy.service.ConditionSearchPipeline;
 import com.bitman.justbuy.service.LiveAnalysisQuotaService;
 import com.bitman.justbuy.service.SubscriptionService;
+import com.bitman.justbuy.service.StockQuoteUnavailableException;
 import com.bitman.justbuy.service.TradingResearchViewService;
 import com.bitman.justbuy.service.AsyncJobManager.JobEntry;
 import com.bitman.justbuy.service.AsyncJobManager.JobStatus;
@@ -71,7 +73,8 @@ public class AnalysisController {
             throw new IllegalArgumentException("Invalid mode: " + decodedMode);
         }
 
-        AnalysisResponse data = conditionSearchPipeline.getPrecomputed(decodedMode);
+        AnalysisResponse data = AnalysisService.isPersonalMode(decodedMode) ? null
+            : conditionSearchPipeline.getPrecomputed(decodedMode);
         if (data == null) {
             throw new ApiException(HttpStatus.NOT_FOUND, "No pre-computed result available for mode: " + decodedMode);
         }
@@ -92,10 +95,12 @@ public class AnalysisController {
             throw new IllegalArgumentException("Invalid mode: " + request.mode());
         }
 
-        var run = conditionRunService.create(ConditionRunTrigger.LIVE_ANALYSIS, request.mode(), request.query());
+        boolean personal = AnalysisService.isPersonalMode(request.mode());
+        var run = conditionRunService.create(ConditionRunTrigger.LIVE_ANALYSIS, request.mode(),
+            personal ? null : request.query());
 
-        // 서버 캐시 확인 (30분 TTL) — 캐시 적중 시 AI 호출 없이 즉시 반환
-        AnalysisResponse cached = conditionSearchPipeline.getCachedLive(request.query(), request.mode());
+        AnalysisResponse cached = personal ? null
+            : conditionSearchPipeline.getCachedLive(request.query(), request.mode());
         if (cached != null) {
             log.info("[API] Cache hit: mode={}, query={}", request.mode(), request.query());
             conditionRunService.recordEvent(run.runId(), ConditionRunEventType.CACHE_HIT,
@@ -106,7 +111,8 @@ public class AnalysisController {
 
         // 캐시 미스 = 실제 LLM 에이전트 호출. 이 지점에서만 쿼터를 소비한다.
         // 캐시 적중은 비용이 없으므로 차감하지 않는다.
-        if (!liveAnalysisQuotaService.tryConsume(userId)) {
+        var reservation = liveAnalysisQuotaService.reserve(userId);
+        if (reservation.isEmpty()) {
             int quota = liveAnalysisQuotaService.quota();
             conditionRunService.recordEvent(run.runId(), ConditionRunEventType.NOTIFICATION_SKIPPED,
                 "live analysis quota exceeded", Map.of("dailyQuota", quota));
@@ -116,8 +122,8 @@ public class AnalysisController {
                 "LIVE_ANALYSIS_QUOTA_EXCEEDED");
         }
 
-        log.info("[API] Live analysis started: mode={}, query={}, quotaLeft={}",
-            request.mode(), request.query(), liveAnalysisQuotaService.remaining(userId));
+        log.info("[API] Live analysis started: mode={}, quotaLeft={}",
+            request.mode(), liveAnalysisQuotaService.remaining(userId));
         String jobId = jobManager.createJob(userId);
         conditionRunService.recordEvent(run.runId(), ConditionRunEventType.JOB_CREATED,
             "async analysis job created", Map.of("jobId", jobId));
@@ -137,10 +143,18 @@ public class AnalysisController {
                 conditionRunService.markComplete(run.runId(), result);
                 jobManager.markComplete(jobId, result);
             } catch (Exception e) {
+                if (e instanceof StockQuoteUnavailableException || e instanceof AnalysisService.DuplicateAnalysisException
+                        || e instanceof AnalysisService.AnalysisBusyException) {
+                    reservation.orElseThrow().releaseBeforeAi();
+                }
                 String errMsg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                log.error("[API] Live analysis failed for job {}: {}", jobId, errMsg, e);
+                if (personal) {
+                    log.error("[API] Personal analysis job {} failed ({})", jobId, e.getClass().getSimpleName());
+                } else {
+                    log.error("[API] Live analysis failed for job {}: {}", jobId, errMsg, e);
+                }
                 jobManager.markError(jobId, errMsg);
-                conditionRunService.markFailed(run.runId(), errMsg);
+                conditionRunService.markFailed(run.runId(), personal ? "Personal analysis failed" : errMsg);
             }
         });
 

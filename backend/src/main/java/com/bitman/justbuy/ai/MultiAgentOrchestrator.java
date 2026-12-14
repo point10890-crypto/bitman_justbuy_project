@@ -12,6 +12,8 @@ import com.bitman.justbuy.dto.FinancialScore;
 import com.bitman.justbuy.service.DartApiService;
 import com.bitman.justbuy.service.FinancialScorer;
 import com.bitman.justbuy.service.KisApiService;
+import com.bitman.justbuy.service.KeywordSearchDataService;
+import com.bitman.justbuy.service.StockQuoteUnavailableException;
 import com.bitman.justbuy.service.MarketDataService;
 import com.bitman.justbuy.service.TrackRecordService;
 import com.bitman.justbuy.util.StockParser;
@@ -46,6 +48,13 @@ public class MultiAgentOrchestrator {
     private final TrackRecordService trackRecordService;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
+    private KeywordSearchDataService stockLookup;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void configureStockLookup(KeywordSearchDataService stockLookup) {
+        this.stockLookup = stockLookup;
+    }
+
     private com.bitman.justbuy.service.KisExtendedEvidenceService kisExtendedEvidenceService;
     private com.bitman.justbuy.service.KisSourceExpansionService sourceExpansion;
     private com.bitman.justbuy.service.KiwoomReadOnlyService kiwoomSupplement;
@@ -317,6 +326,39 @@ public class MultiAgentOrchestrator {
         MODE_PROMPTS = java.util.Collections.unmodifiableMap(m);
     }
 
+    // Accept a bare ticker or the "종목명 (000000)" sent by the home screen.
+    // Do not narrow scheduled screens, multi-ticker questions, prices or share counts.
+    private static final java.util.regex.Pattern TICKER = java.util.regex.Pattern.compile(
+        "(?<![0-9A-Za-z.])([0-9]{6})(?![0-9A-Za-z.]|\\s*(?:원|주(?![가-힣])|억|만원|%))");
+
+    public static String explicitStockCode(String query, String mode) {
+        if (query == null || !("분석해줘".equals(mode) || "종목분석".equals(mode))) return null;
+        String code = null;
+        var matcher = TICKER.matcher(query);
+        while (matcher.find()) {
+            if (code != null && !code.equals(matcher.group(1))) return null;
+            code = matcher.group(1);
+        }
+        return code;
+    }
+
+    private KeywordSearchDataService.Quote requireStockQuote(String code) {
+        try {
+            var quote = stockLookup == null ? null : stockLookup.lookup(code);
+            Instant now = Instant.now();
+            if (quote != null && code.equals(quote.code()) && quote.name() != null && !quote.name().isBlank()
+                    && quote.source() != null && !quote.source().isBlank()
+                    && quote.fetchedAt() != null && !quote.fetchedAt().isAfter(now)
+                    && !quote.fetchedAt().isBefore(now.minusSeconds(60))
+                    && quote.price() != null && quote.price().longValueExact() > 0) {
+                return quote;
+            }
+        } catch (RuntimeException failure) {
+            log.warn("[Orchestrator] Exact quote lookup failed ({})", failure.getClass().getSimpleName());
+        }
+        throw new StockQuoteUnavailableException("요청한 종목의 이름과 시세를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    }
+
     public AnalysisResponse runAnalysis(String query, String mode) {
         // 입력 검증
         if (query == null || query.isBlank()) {
@@ -336,10 +378,13 @@ public class MultiAgentOrchestrator {
             .replace("3~5개", "최대 5개").replace("3~5종목", "최대 5종목")
             + "\n입력 후보와 검증된 가격이 있는 종목만 출력한다. 후보가 없거나 시세가 없으면 0종목도 허용한다.";
 
-        // Fetch market data
+        // Bind the candidate set before any enrichment or paid model invocation.
+        String requestedCode = explicitStockCode(query, mode);
+        var requestedQuote = requestedCode == null ? null : requireStockQuote(requestedCode);
+        checkBudget(deadline);
         String marketDataText;
         try {
-            marketDataText = marketDataService.fetchFormattedMarketData();
+            marketDataText = requestedQuote == null ? marketDataService.fetchFormattedMarketData() : "";
         } catch (Exception e) {
             log.warn("Failed to fetch market data: {}", e.getMessage());
             marketDataText = "\n[실시간 시장 데이터 수집 실패. 후보·시세 확인 불가로 표시하고 종목·가격을 추정하지 않는다.]\n";
@@ -350,7 +395,7 @@ public class MultiAgentOrchestrator {
         Map<String, String> candidateNames = new LinkedHashMap<>();
         Map<String,Object> sourceExpansionMetadata = null;
         collectCandidateRows(marketDataText, "MARKET_DATA", candidateSources, candidateNames);
-        if (sourceExpansion != null) {
+        if (requestedQuote == null && sourceExpansion != null) {
             checkBudget(deadline);
             try {
                 var snapshot=sourceExpansion.candidateSnapshot();
@@ -364,29 +409,30 @@ public class MultiAgentOrchestrator {
             checkBudget(deadline);
         }
         Map<String, String> queryStockPrices = new HashMap<>();
-        try {
-            String queryStockPriceText = fetchQueryStockPrices(query, queryStockPrices);
-            if (!queryStockPriceText.isEmpty()) {
-                marketDataText += queryStockPriceText;
+        if (requestedQuote != null) {
+            String price = formatPrice(requestedQuote.price().longValueExact());
+            queryStockPrices.put(requestedCode, price);
+            candidateNames.put(requestedCode, requestedQuote.name());
+            candidateSources.put(requestedCode, "QUERY_PRICE");
+            marketDataText = "\n[단일 종목 분석] " + requestedQuote.name() + " (" + requestedCode
+                + ") 현재가 " + price + "원 · " + requestedQuote.source() + " · 조회 " + requestedQuote.fetchedAt()
+                + "\n이 코드만 분석하고 확인되지 않은 경우 다른 종목을 제시하지 않는다.\n";
+        } else {
+            try {
+                marketDataText += fetchQueryStockPrices(query, queryStockPrices);
+            } catch (Exception e) {
+                log.warn("[Orchestrator] 쿼리 종목 가격 수집 실패 (분석 계속): {}", e.getMessage());
             }
-        } catch (Exception e) {
-            log.warn("[Orchestrator] 쿼리 종목 가격 수집 실패 (분석 계속): {}", e.getMessage());
+            queryStockPrices.keySet().forEach(code -> {
+                candidateSources.putIfAbsent(code, "QUERY_PRICE");
+                StockParser.KNOWN_STOCKS.entrySet().stream().filter(entry -> code.equals(entry.getValue()))
+                    .findFirst().ifPresent(entry -> candidateNames.putIfAbsent(code, entry.getKey()));
+            });
         }
-
-        // ★ DART 재무/공시 데이터 추가 (쿼리에 포함된 종목)
         Set<String> queryCodes = new LinkedHashSet<>(queryStockPrices.keySet());
-        queryCodes.forEach(code -> {
-            candidateSources.putIfAbsent(code, "QUERY_PRICE");
-            StockParser.KNOWN_STOCKS.entrySet().stream().filter(entry -> code.equals(entry.getValue()))
-                .findFirst().ifPresent(entry -> candidateNames.putIfAbsent(code, entry.getKey()));
-        });
-
-        // ★ KIS 실시간 시세 + 수급 데이터 추가
-        String kisText = fetchKisData(queryCodes, mode);
-        collectCandidateRows(kisText, "KIS_MARKET_DATA", candidateSources, candidateNames);
-        if (!kisText.isEmpty()) {
-            marketDataText += kisText;
-        }
+        String kisText = fetchKisData(queryCodes, mode, requestedQuote == null);
+        if (requestedQuote == null) collectCandidateRows(kisText, "KIS_MARKET_DATA", candidateSources, candidateNames);
+        marketDataText += kisText;
 
         // Facts enrich the existing deterministic set; they never create candidates.
         Set<String> evidenceCodes = new LinkedHashSet<>();
@@ -605,7 +651,7 @@ public class MultiAgentOrchestrator {
                 if (candidateSources.containsKey(pick.code())) draftPicks.putIfAbsent(pick.code(), pick);
             }));
         Map<String, String> quotes = new HashMap<>(queryStockPrices);
-        if (!draftPicks.isEmpty()) {
+        if (requestedQuote == null && !draftPicks.isEmpty()) {
             try {
                 quotes.putAll(marketDataService.fetchStockPrices(new ArrayList<>(draftPicks.keySet())));
             } catch (Exception e) {
@@ -614,7 +660,7 @@ public class MultiAgentOrchestrator {
         }
         quotes.entrySet().removeIf(entry -> parseKoreanPrice(entry.getValue()) <= 0);
         Map<String,String> quoteSources = new HashMap<>();
-        quotes.keySet().forEach(code -> quoteSources.put(code, "NAVER_FINANCE"));
+        quotes.keySet().forEach(code -> quoteSources.put(code, requestedQuote == null ? "NAVER_FINANCE" : requestedQuote.source()));
         String kiwoomQuoteSource=activeKiwoomSource();
         if (!kiwoomQuoteSource.isEmpty()) {
             List<String> missing = draftPicks.keySet().stream().filter(code -> !quotes.containsKey(code))
@@ -643,7 +689,8 @@ public class MultiAgentOrchestrator {
                 checkBudget(deadline);
             }
         }
-        String quoteCheckedAt = Instant.now().toString(); // retrieval validation time, not exchange trade time
+        // Report the actual retrieval timestamp of an exact lookup, not the end of model execution.
+        String quoteCheckedAt = (requestedQuote == null ? Instant.now() : requestedQuote.fetchedAt()).toString();
         Map<String, StockPick> publishedPicks = new LinkedHashMap<>();
         for (StockPick pick : draftPicks.values()) {
             checkBudget(deadline);
@@ -859,17 +906,17 @@ public class MultiAgentOrchestrator {
     }
 
     /** KIS 실시간 시세 + 수급 데이터 수집 */
-    private String fetchKisData(Set<String> queryCodes, String mode) {
+    private String fetchKisData(Set<String> queryCodes, String mode, boolean includeRankings) {
         if (kisApiService == null || !kisApiService.isAvailable()) return "";
 
         try {
             StringBuilder sb = new StringBuilder();
 
-            // ★ 1) 전체 시장 순위 데이터 (모든 모드에 주입)
+            // 1) 단일 종목 분석에는 전체 시장 순위 후보를 넣지 않는다.
             //    - 시장 지수 (코스피/코스닥)
             //    - 거래량 순위 TOP 20
             //    - 외국인 순매수 순위 TOP 15
-            String allRankings = kisApiService.fetchAllRankings();
+            String allRankings = includeRankings ? kisApiService.fetchAllRankings() : "";
             if (!allRankings.isEmpty()) sb.append(allRankings);
 
             // 2) 쿼리 종목 개별 시세 + 수급

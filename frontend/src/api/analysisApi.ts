@@ -1,6 +1,7 @@
 /** 분석 API 클라이언트 — Express 백엔드 경유 Multi-Agent */
 import { API_BASE } from './config'
-import { notifySubscriptionGate, errorMessageOf } from './subscriptionGate'
+import { failWithApiError, notifySubscriptionGate } from './subscriptionGate'
+import { withRequestDeadline } from './requestDeadline'
 
 export interface AgentInfo {
   agent: 'chatgpt' | 'grok'
@@ -22,6 +23,8 @@ export interface StockPick {
   financialScore?: number
   /** 재무 요약 (60자 이내) */
   financialSummary?: string
+  quoteSource?: string | null
+  quoteCheckedAt?: string | null
 }
 
 /** 에이전트 간 합의 결과 */
@@ -69,6 +72,7 @@ export interface AnalysisResponse {
     totalDurationMs: number
     agentsUsed: number
     agentsSucceeded: number
+    publicationStatus?: 'COMPLETE' | 'PARTIAL' | 'EMPTY' | 'FAILED'
   }
 }
 
@@ -86,8 +90,8 @@ function transformResponse(data: any): AnalysisResponse {
     })),
     hasSynthesis: !!data.synthesis && data.synthesis.status === 'success',
     consensus: data.consensus || undefined,
-    updatedAt: data.updatedAt || new Date().toISOString(),
-    isFresh: data.isFresh ?? true,
+    updatedAt: data.updatedAt || '',
+    isFresh: !!data.updatedAt && data.isFresh === true,
     mode: data.mode || '',
     metadata: data.metadata || { totalDurationMs: 0, agentsUsed: 0, agentsSucceeded: 0 },
   }
@@ -125,97 +129,63 @@ export async function fetchStockPrices(codes: string[]): Promise<Record<string, 
   }
 }
 
-/** 비동기 작업 상태 폴링 */
-async function pollJob(jobId: string, token?: string, maxWaitMs = 180_000): Promise<AnalysisResponse> {
-  const headers: HeadersInit = {}
-  if (token) headers['Authorization'] = `Bearer ${token}`
-
-  const start = Date.now()
-  const interval = 3000 // 3초마다 폴링
-
-  while (Date.now() - start < maxWaitMs) {
-    await new Promise(r => setTimeout(r, interval))
-
-    const res = await fetch(`${API_BASE}/api/analysis/job/${jobId}`, { headers })
-    if (!res.ok) {
-      if (res.status === 404) throw new Error('분석 작업을 찾을 수 없습니다.')
-      const body = await res.text().catch(() => '')
-      notifySubscriptionGate(res.status, body)
-      let errData: { status?: string; error?: string } = {}
-      try { errData = JSON.parse(body) } catch { /* 프록시 HTML 오류 등 */ }
-      if (errData.status === 'error') throw new Error(errData.error || '분석 중 오류 발생')
-      throw new Error(errorMessageOf(body, `API error ${res.status}`))
+function waitForPoll(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted()
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
     }
-
-    const data = await res.json()
-
-    // status가 pending/running이면 계속 폴링
-    if (data.status === 'pending' || data.status === 'running') continue
-
-    // 완료된 경우: finalContent가 직접 있거나 result 안에 있는 경우 모두 처리
-    if (data.finalContent !== undefined) {
-      return transformResponse(data)
-    }
-
-    // 래핑된 응답 처리: { status: "complete", result: AnalysisResponse }
-    if (data.status === 'complete' && data.result?.finalContent !== undefined) {
-      return transformResponse(data.result)
-    }
-
-    // mode 필드가 있으면 AnalysisResponse 직접 반환된 것 (status 필드 없이)
-    if (data.mode !== undefined && data.stockPicks !== undefined) {
-      return transformResponse(data)
-    }
-
-    // status가 error면 에러 throw
-    if (data.status === 'error') {
-      throw new Error(data.error || '분석 중 오류 발생')
-    }
-  }
-
-  throw new Error('분석 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.')
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel)
+      resolve()
+    }, 3000)
+    signal.addEventListener('abort', cancel, { once: true })
+  })
 }
 
-/** 실시간 멀티에이전트 분석 트리거 (비동기 폴링) */
-export async function fetchLiveAnalysis(query: string, mode: string, token?: string): Promise<AnalysisResponse> {
+/** The server returns the report directly on a cache hit or a finished job. */
+function readReport(data: any): AnalysisResponse {
+  if (data.status === 'error') throw new Error(data.error || '분석 중 오류 발생')
+  const report = (data.status === 'complete' || data.status === 'partial') && data.result ? data.result : data
+  if (report.finalContent !== undefined || (report.mode !== undefined && Array.isArray(report.stockPicks))) {
+    return transformResponse(report)
+  }
+  throw new Error('분석 결과를 확인하지 못했습니다. 잠시 후 다시 확인해 주세요.')
+}
+
+/** Only observe an existing job. Closing the report stops all further reads. */
+async function pollJob(jobId: string, token: string | undefined, signal: AbortSignal): Promise<AnalysisResponse> {
+  const headers: HeadersInit = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  while (true) {
+    await waitForPoll(signal)
+    const res = await fetch(`${API_BASE}/api/analysis/job/${encodeURIComponent(jobId)}`, {
+      headers, signal, cache: 'no-store',
+    })
+    if (res.status === 404) throw new Error('분석 작업을 찾을 수 없습니다.')
+    if (!res.ok) await failWithApiError(res)
+    const data = await res.json()
+    if (data.status === 'pending' || data.status === 'running') continue
+    return readReport(data)
+  }
+}
+
+/** A timeout or disconnect must never retry the quota-consuming POST. */
+export async function fetchLiveAnalysis(query: string, mode: string, token?: string, signal?: AbortSignal): Promise<AnalysisResponse> {
   const headers: HeadersInit = { 'Content-Type': 'application/json; charset=utf-8' }
-  if (token) headers['Authorization'] = `Bearer ${token}`
+  if (token) headers.Authorization = `Bearer ${token}`
+  const data = await withRequestDeadline(async requestSignal => {
+    const res = await fetch(`${API_BASE}/api/analysis/live`, {
+      method: 'POST', headers, body: JSON.stringify({ query, mode }), signal: requestSignal, cache: 'no-store',
+    })
+    if (!res.ok) await failWithApiError(res)
+    return res.json()
+  }, 30_000, '분석 접수 확인 시간이 초과되었습니다. 중복 요청을 피하려면 잠시 기다려 주세요.', signal)
 
-  // 1단계: 작업 시작 → jobId 받기
-  const res = await fetch(`${API_BASE}/api/analysis/live`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ query, mode }),
-  })
-
-  if (!res.ok) {
-    const errText = await res.text()
-    let parsed: string
-    try {
-      const errJson = JSON.parse(errText)
-      parsed = errJson.error || errText
-    } catch {
-      parsed = errText
-    }
-    throw new Error(parsed)
-  }
-
-  const data = await res.json()
-
-  // 비동기 패턴: jobId가 있으면 폴링
-  if (data.jobId) {
-    return pollJob(data.jobId, token)
-  }
-
-  // 동기 패턴 폴백: 서버가 직접 결과를 반환한 경우 (구 버전 호환)
-  if (data.finalContent !== undefined || data.mode !== undefined) {
-    return transformResponse(data)
-  }
-
-  // status가 있는 래핑 응답
-  if (data.status === 'complete' && data.result) {
-    return transformResponse(data.result)
-  }
-
-  throw new Error('서버에서 작업 ID를 받지 못했습니다. 서버 상태를 확인해 주세요.')
+  if (!data.jobId) return readReport(data)
+  return withRequestDeadline(
+    pollSignal => pollJob(data.jobId, token, pollSignal),
+    180_000, '분석 결과 확인 시간이 초과되었습니다. 서버에서는 분석이 계속될 수 있습니다.', signal,
+  )
 }

@@ -121,13 +121,20 @@ public class AnalysisService {
         return VALID_MODES.contains(mode) || formulaCatalog.isConditionMode(mode);
     }
 
+    /** Stock-specific requests are visible only through the requesting member's job. */
+    public static boolean isPersonalMode(String mode) {
+        return "분석해줘".equals(mode) || "종목분석".equals(mode);
+    }
+
     public AnalysisResponse getPrecomputed(String mode) {
+        if (isPersonalMode(mode)) return null;
         Path file = dataDir.resolve(mode + ".json");
         if (!Files.exists(file)) return null;
 
         try {
             String json = Files.readString(file);
             AnalysisResponse data = mapper.readValue(json, AnalysisResponse.class);
+            if (data != null && isPersonalMode(data.mode())) return null;
 
             String invalidReason = cacheValidationError(mode, data, clock.instant());
             if (invalidReason != null) {
@@ -142,12 +149,14 @@ public class AnalysisService {
     }
 
     public AnalysisResponse getStoredPrecomputed(String mode) {
+        if (isPersonalMode(mode)) return null;
         Path file = dataDir.resolve(mode + ".json");
         if (!Files.exists(file)) return null;
 
         try {
             String json = Files.readString(file);
-            return applyLiquidity(mode, mapper.readValue(json, AnalysisResponse.class));
+            AnalysisResponse data = mapper.readValue(json, AnalysisResponse.class);
+            return data == null || isPersonalMode(data.mode()) ? null : applyLiquidity(mode, data);
         } catch (IOException e) {
             log.error("Failed to load stored precomputed result for {}: {}", mode, e.getMessage());
             return null;
@@ -177,6 +186,7 @@ public class AnalysisService {
 
     /** 캐시된 라이브 분석 결과 조회 (컨트롤러에서 호출) */
     public AnalysisResponse getCachedLive(String query, String mode) {
+        if (isPersonalMode(mode)) return null;
         String key = mode + ":" + query;
         CachedResult cached = liveCache.get(key);
         if (cached != null && !cached.isExpired() && cacheValidationError(mode, cached.response(), clock.instant()) == null) {
@@ -189,7 +199,9 @@ public class AnalysisService {
 
     public AnalysisResponse runLiveAnalysis(String query, String mode) {
         AnalysisResponse result = runAnalysisForPublication(query, mode);
-        if (AnalysisOutcome.classify(result) == AnalysisOutcome.EMPTY) return result;
+        // Neither a mode-only file nor a query-keyed cache identifies the requesting member.
+        if (isPersonalMode(mode) || isPersonalMode(result.mode())
+            || AnalysisOutcome.classify(result) == AnalysisOutcome.EMPTY) return result;
         saveAnalysis(mode, result);
         recordPublishedAnalysis(result);
         liveCache.put(mode + ":" + query, new CachedResult(result, System.currentTimeMillis()));
@@ -203,9 +215,10 @@ public class AnalysisService {
         if (!runningAnalyses.add(key)) throw new DuplicateAnalysisException("동일한 분석이 이미 진행 중입니다.");
         if (!executionSlots.tryAcquire()) {
             runningAnalyses.remove(key);
-            throw new IllegalStateException("Analysis capacity is busy; retry after the current runs finish");
+            throw new AnalysisBusyException("현재 분석 요청이 많습니다. 잠시 후 다시 시도해 주세요.");
         }
         var task = new FutureTask<AnalysisResponse>(() -> applyLiquidity(mode, keywordConditionAnalysisService != null
+            && MultiAgentOrchestrator.explicitStockCode(query, mode) == null
             && keywordConditionAnalysisService.supports(query, mode)
             ? keywordConditionAnalysisService.analyze(query, mode) : orchestrator.runAnalysis(query, mode)));
         Thread.startVirtualThread(() -> {
@@ -234,8 +247,8 @@ public class AnalysisService {
 
     /** Only callers which have already persisted the final published set use this. */
     public void recordPublishedAnalysis(AnalysisResponse response) {
-        if(response==null)return;
-        if(response!=null&&evidenceJournal!=null){
+        if (response == null || isPersonalMode(response.mode())) return;
+        if (evidenceJournal != null) {
             var decisions=response.stockPicks()==null?List.<Map<String,Object>>of():response.stockPicks().stream().map(p->{
                 var row=new LinkedHashMap<String,Object>(); row.put("stockCode",p.code());
                 try{row.put("currentPrice",new java.math.BigDecimal(p.currentPrice().replace(",", "").replace("원", "").trim()));}catch(RuntimeException ignored){}
@@ -250,6 +263,7 @@ public class AnalysisService {
     }
 
     public void saveAnalysis(String mode, AnalysisResponse result) {
+        if (isPersonalMode(mode) || (result != null && isPersonalMode(result.mode()))) return;
         Path temporary = null;
         try {
             Files.createDirectories(dataDir);
@@ -333,6 +347,10 @@ public class AnalysisService {
         }
 
         return status;
+    }
+
+    public static class AnalysisBusyException extends IllegalStateException {
+        public AnalysisBusyException(String message) { super(message); }
     }
 
     public static class DuplicateAnalysisException extends RuntimeException {

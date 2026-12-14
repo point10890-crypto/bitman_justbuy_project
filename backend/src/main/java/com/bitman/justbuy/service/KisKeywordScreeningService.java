@@ -34,6 +34,9 @@ public class KisKeywordScreeningService {
     public static final String SOURCE = "KIS KRX 완료 수정 일봉 (전 거래일까지)";
     public static final String PULLBACK_REBOUND = "PULLBACK_REBOUND";
     public static final String HIGH_52W = "HIGH_52W";
+    public static final String MA20_CROSS = "MA20_CROSS";
+    public static final String VOLUME_UP = "VOLUME_UP";
+    public static final String VOLUME_VS_AVG20 = "VOLUME_VS_AVG20";
     public static final int CANDIDATE_LIMIT = 24;
 
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
@@ -63,7 +66,7 @@ public class KisKeywordScreeningService {
         public Batch { byCode = Map.copyOf(byCode); }
     }
     private record Seed(String code, KeywordSearchDataService.Quote quote) {}
-    private record Bar(BigDecimal high, BigDecimal close, Instant fetchedAt) {}
+    private record Bar(BigDecimal high, BigDecimal close, BigDecimal volume, Instant fetchedAt) {}
     private record PageKey(String code, LocalDate start, LocalDate end) {}
 
     private final KisApiService kis;
@@ -96,13 +99,13 @@ public class KisKeywordScreeningService {
         if (fields.contains("FOREIGN_NET") || fields.contains("INSTITUTION_NET")) {
             sources.add(ranking(kis.fetchForeignNetBuyRankingSnapshot(RANK_LIMIT, deadline), "외국인 순매수", asOf, notes));
         }
-        if (fields.contains(PULLBACK_REBOUND) || fields.contains(HIGH_52W)) {
+        if (fields.contains(PULLBACK_REBOUND) || fields.contains(HIGH_52W) || fields.contains(MA20_CROSS)) {
             sources.add(ranking(kis.fetchRealtimeGainersRankingSnapshot(RANK_LIMIT, deadline), "상승률", asOf, notes));
         }
         if (fields.contains(HIGH_52W)) {
             sources.add(ranking(kis.fetchRealtimeTurnoverRankingSnapshot(RANK_LIMIT, deadline), "거래대금", asOf, notes));
         }
-        if (fields.contains(PULLBACK_REBOUND)) {
+        if (fields.contains(PULLBACK_REBOUND) || fields.contains(MA20_CROSS)) {
             sources.add(ranking(kis.fetchRealtimeVolumeRankingSnapshot(RANK_LIMIT, deadline), "거래량", asOf, notes));
         }
 
@@ -121,7 +124,7 @@ public class KisKeywordScreeningService {
     public Batch measure(List<String> orderedCodes, Set<String> fields, Instant asOf) {
         boolean wantPullback = fields.contains(PULLBACK_REBOUND);
         boolean wantHigh = fields.contains(HIGH_52W);
-        if (!wantPullback && !wantHigh) return new Batch(Map.of(), 0, false);
+        if (!wantPullback && !wantHigh && !fields.contains(MA20_CROSS)) return new Batch(Map.of(), 0, false);
         List<String> codes = orderedCodes.stream().filter(KisKeywordScreeningService::validCode).distinct().toList();
         LocalDate last = completedSession(asOf);
         if (last == null || !kis.isAvailable()) return new Batch(Map.of(), 0, !codes.isEmpty());
@@ -132,20 +135,24 @@ public class KisKeywordScreeningService {
         for (String code : codes) {
             if (examined == CANDIDATE_LIMIT || Thread.currentThread().isInterrupted() || !within(deadline)) break;
             examined++;
-            Map<String, Measurement> values = measureOne(code, sessions, wantPullback, wantHigh, deadline);
+            Map<String, Measurement> values = measureOne(code, sessions, fields, deadline);
             if (!values.isEmpty()) out.put(code, Map.copyOf(values));
         }
         return new Batch(out, examined, examined < codes.size());
     }
 
-    private Map<String, Measurement> measureOne(String code, List<LocalDate> sessions, boolean wantPullback,
-                                                 boolean wantHigh, long deadline) {
+    private Map<String, Measurement> measureOne(String code, List<LocalDate> sessions, Set<String> fields, long deadline) {
+        boolean wantPullback = fields.contains(PULLBACK_REBOUND);
+        boolean wantHigh = fields.contains(HIGH_52W);
         Map<LocalDate, Bar> bars = new HashMap<>();
         Map<String, Measurement> values = new LinkedHashMap<>();
         for (int start = 0; start < sessions.size(); start += PAGE_SIZE) {
             List<LocalDate> days = sessions.subList(start, Math.min(start + PAGE_SIZE, sessions.size()));
             Map<LocalDate, Bar> page = readPage(code, days, deadline);
             bars.putAll(page);
+            if (start == 0 && fields.contains(MA20_CROSS)) {
+                measureMovingAverage(sessions, bars, fields, values);
+            }
             if (start == 0 && wantPullback) {
                 Measurement pullback = pullback(sessions, bars);
                 if (pullback != null) values.put(PULLBACK_REBOUND, pullback);
@@ -196,7 +203,40 @@ public class KisKeywordScreeningService {
         BigDecimal volume = positiveInteger(row.path("acml_vol").asText());
         if (open == null || high == null || low == null || close == null || volume == null
             || high.compareTo(open.max(close)) < 0 || low.compareTo(open.min(close)) > 0) return null;
-        return new Bar(high, close, fetchedAt);
+        return new Bar(high, close, volume, fetchedAt);
+    }
+
+    /** Newest session first. The two moving averages each include their own closing price. */
+    private static void measureMovingAverage(List<LocalDate> sessions, Map<LocalDate, Bar> observations,
+                                              Set<String> fields, Map<String, Measurement> values) {
+        List<Bar> bars = sessions.subList(0, 21).stream().map(observations::get).toList();
+        if (bars.contains(null)) return;
+        BigDecimal twenty = BigDecimal.valueOf(20);
+        Bar latest = bars.getFirst(), prior = bars.get(1);
+        BigDecimal previousTotal = bars.subList(1, 21).stream().map(Bar::close).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal previousMa = previousTotal.divide(twenty);
+        BigDecimal latestMa = previousTotal.subtract(bars.getLast().close()).add(latest.close()).divide(twenty);
+        boolean crossed = prior.close().compareTo(previousMa) <= 0 && latest.close().compareTo(latestMa) > 0;
+        LocalDate day = sessions.getFirst();
+        Instant fetched = mostRecentFetch(bars);
+        String prices = sessions.get(1) + " 종가 " + prior.close() + "원 / 20일선 " + previousMa
+            + "원 → " + day + " 종가 " + latest.close() + "원 / 20일선 " + latestMa + "원";
+        values.put(MA20_CROSS, new Measurement(crossed ? BigDecimal.ONE : BigDecimal.ZERO, day,
+            crossed ? day : null, fetched, prices));
+        if (fields.contains(VOLUME_UP)) {
+            boolean increased = latest.volume().compareTo(prior.volume()) > 0;
+            values.put(VOLUME_UP, new Measurement(increased ? BigDecimal.ONE : BigDecimal.ZERO,
+                day, increased ? day : null, fetched, prior.volume() + "주 → " + latest.volume() + "주 ("
+                + change(latest.volume(), prior.volume()) + ")"));
+        }
+        if (fields.contains(VOLUME_VS_AVG20)) {
+            BigDecimal mean = bars.subList(1, 21).stream().map(Bar::volume)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).divide(twenty);
+            BigDecimal ratio = latest.volume().divide(mean, java.math.MathContext.DECIMAL128);
+            values.put(VOLUME_VS_AVG20, new Measurement(ratio, day, day, fetched,
+                latest.volume() + "주 / 직전 20거래일 평균 " + mean + "주 ("
+                    + ratio.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "배)"));
+        }
     }
 
     private static Measurement pullback(List<LocalDate> sessions, Map<LocalDate, Bar> byDay) {
