@@ -1,7 +1,10 @@
 package com.bitman.justbuy.service;
 
 import com.bitman.justbuy.util.KoreanMarketCalendar;
+import com.bitman.justbuy.util.StockUniverseFilters;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -13,11 +16,12 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 
 /** Verifies same-session KRX observations for the closing-session strategy. */
 @Component
@@ -30,6 +34,21 @@ public class JonggaPrecloseKisSource {
     private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("HHmmss").withResolverStyle(ResolverStyle.STRICT);
     private static final String DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice";
     private static final String DAILY_TR = "FHKST03010100";
+    private static final String SUPPLEMENT_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice";
+    private static final String SUPPLEMENT_TR = "FHKST03010230";
+    private static final int WINDOW = 20;
+    private static final long HTTP_RESERVE = TimeUnit.SECONDS.toNanos(2);
+    private static final Logger log = LoggerFactory.getLogger(JonggaPrecloseKisSource.class);
+
+    enum Diagnostic {
+        INVALID_REQUEST, BUDGET_EXCEEDED, DAILY_UNAVAILABLE, DAILY_IDENTITY, DAILY_INVALID,
+        MINUTE_UNAVAILABLE, MINUTE_INVALID, SUPPLEMENT_UNAVAILABLE, SUPPLEMENT_IDENTITY,
+        SUPPLEMENT_INVALID, SUPPLEMENT_CONFLICT, SUPPLEMENT_INCOMPLETE, RECOVERED, COMPLETE
+    }
+
+    record LoadResult(Diagnostic diagnostic, Observation observation) {
+        static LoadResult failed(Diagnostic code) { return new LoadResult(code, null); }
+    }
 
     public record Observation(JonggaPrecloseStrategy.Facts facts, Instant dailyFetchedAt, Instant minuteFetchedAt) {}
 
@@ -47,35 +66,119 @@ public class JonggaPrecloseKisSource {
     }
 
     public Optional<Observation> load(String code, Instant asOf, long deadlineNanos) {
-        if (code == null || !code.matches("[0-9]{6}") || asOf == null) return Optional.empty();
+        var result = inspect(code, asOf, deadlineNanos);
+        var observation = result.observation();
+        String history = observation == null ? "NOT_ASSESSED" : observation.facts().prior20High() == null
+            ? "PRIOR_20D_MISSING" : "PRIOR_20D_COMPLETE";
+        Long zeroVolumeMinutes = observation == null ? null : observation.facts().minutes().stream()
+            .filter(bar -> bar.volume() == 0).count();
+        log.info("[JonggaPreclose] KIS cutoff={} result={} history={} zeroVolumeMinutes={}",
+            asOf, result.diagnostic(), history, zeroVolumeMinutes);
+        return Optional.ofNullable(observation);
+    }
+
+    LoadResult inspect(String code, Instant asOf, long deadlineNanos) {
+        if (!StockUniverseFilters.isKrxStockCode(code) || asOf == null) return LoadResult.failed(Diagnostic.INVALID_REQUEST);
         LocalDate session = asOf.atZone(KST).toLocalDate();
-        if (!KoreanMarketCalendar.isTradingDay(session) || !inSession(asOf, session)
-            || !canRead(asOf, session, deadlineNanos)) return Optional.empty();
+        if (!KoreanMarketCalendar.isTradingDay(session) || !inSession(asOf, session))
+            return LoadResult.failed(Diagnostic.INVALID_REQUEST);
+        if (!canStart(asOf, session, deadlineNanos)) return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
 
         var params = Map.of("FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", code,
             "FID_INPUT_DATE_1", session.minusDays(100).format(DAY), "FID_INPUT_DATE_2", session.format(DAY),
             "FID_PERIOD_DIV_CODE", "D", "FID_ORG_ADJ_PRC", "1");
         var day = kis.fetchVerifiedReadOnly(DAILY_PATH, DAILY_TR, params, deadlineNanos);
+        if (!canRead(asOf, session, deadlineNanos) || day != null && "BUDGET_EXCEEDED".equals(day.status()))
+            return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
         if (day == null || !"AVAILABLE".equals(day.status()) || !validFetch(day.fetchedAt(), asOf, session)
-            || day.body() == null || !"0".equals(day.body().path("rt_cd").textValue())
-            || !code.equals(day.body().path("output1").path("stck_shrn_iscd").textValue())) return Optional.empty();
+            || day.body() == null || !"0".equals(day.body().path("rt_cd").textValue()))
+            return LoadResult.failed(Diagnostic.DAILY_UNAVAILABLE);
+        var identity = day.body().path("output1");
+        if (!code.equals(identity.path("stck_shrn_iscd").textValue())) return LoadResult.failed(Diagnostic.DAILY_IDENTITY);
 
-        var dailyRows = dailyRows(day.body().path("output2"), session);
-        if (dailyRows == null || !dailyRows.containsKey(session)) return Optional.empty();
+        var dailyRows = dailyRows(day.body().path("output2"), session, code);
+        if (dailyRows == null || !dailyRows.containsKey(session)) return LoadResult.failed(Diagnostic.DAILY_INVALID);
         var today = dailyRows.get(session);
         long open = number(today.path("stck_oprc"));
         long high = number(today.path("stck_hgpr"));
         long turnover = number(today.path("acml_tr_pbmn"));
-        if (open <= 0 || high < open || turnover < 0 || !canRead(asOf, session, deadlineNanos)) return Optional.empty();
+        if (open <= 0 || high < open || turnover < 0) return LoadResult.failed(Diagnostic.DAILY_INVALID);
 
+        if (!canStart(asOf, session, deadlineNanos)) return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
         var intraday = kis.fetchMinuteEvidence(code, asOf, deadlineNanos);
-        if (intraday == null || !"AVAILABLE".equals(intraday.status()) || !code.equals(intraday.stockCode())
-            || !validFetch(intraday.fetchedAt(), asOf, session) || !canRead(asOf, session, deadlineNanos)) return Optional.empty();
+        if (!canRead(asOf, session, deadlineNanos) || intraday != null && "BUDGET_EXCEEDED".equals(intraday.status()))
+            return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
 
-        var minutes = minutes(intraday.rows(), code, asOf, session, high);
-        if (minutes == null || minutes.isEmpty()) return Optional.empty();
-        var facts = new JonggaPrecloseStrategy.Facts(open, high, turnover, prior20High(dailyRows, session), minutes);
-        return Optional.of(new Observation(facts, day.fetchedAt(), intraday.fetchedAt()));
+        Instant cutoff = asOf.truncatedTo(ChronoUnit.MINUTES);
+        Instant start = cutoff.minus(WINDOW, ChronoUnit.MINUTES);
+        Instant minuteAt = null;
+        Map<Instant, JonggaPrecloseStrategy.Minute> bars = new TreeMap<>();
+        if (intraday != null && !code.equals(intraday.stockCode())) return LoadResult.failed(Diagnostic.MINUTE_INVALID);
+        if (intraday != null && "AVAILABLE".equals(intraday.status())) {
+            if (!validFetch(intraday.fetchedAt(), asOf, session)
+                || !mergeMinutes(bars, intraday.rows(), code, cutoff, session, high))
+                return LoadResult.failed(Diagnostic.MINUTE_INVALID);
+            minuteAt = intraday.fetchedAt();
+        } else if (intraday != null && !"PROVIDER_ERROR".equals(intraday.status())) {
+            return LoadResult.failed(Diagnostic.MINUTE_UNAVAILABLE);
+        }
+
+        Diagnostic diagnostic = Diagnostic.COMPLETE;
+        if (!hasWindow(bars, start)) {
+            // Only missing observations can be recovered. Never use another session, fill a gap
+            // with a synthetic tick, or let the supplementary source override a completed bar.
+            if (!canStart(asOf, session, deadlineNanos)) return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
+            var extra = kis.fetchVerifiedReadOnly(SUPPLEMENT_PATH, SUPPLEMENT_TR, Map.of(
+                "FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", code, "FID_INPUT_DATE_1", session.format(DAY),
+                "FID_INPUT_HOUR_1", asOf.atZone(KST).format(MINUTE),
+                "FID_FAKE_TICK_INCU_YN", "N", "FID_PW_DATA_INCU_YN", "N"), deadlineNanos);
+            if (!canRead(asOf, session, deadlineNanos) || extra != null && "BUDGET_EXCEEDED".equals(extra.status()))
+                return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
+            if (extra == null || !"AVAILABLE".equals(extra.status()) || !validFetch(extra.fetchedAt(), asOf, session)
+                || minuteAt != null && extra.fetchedAt().isBefore(minuteAt)
+                || extra.body() == null || !"0".equals(extra.body().path("rt_cd").textValue()))
+                return LoadResult.failed(Diagnostic.SUPPLEMENT_UNAVAILABLE);
+            if (!sameStock(identity, extra.body().path("output1")))
+                return LoadResult.failed(Diagnostic.SUPPLEMENT_IDENTITY);
+            var rows = extra.body().path("output2");
+            var additions = new TreeMap<Instant, JonggaPrecloseStrategy.Minute>();
+            if (rows.size() > 120 || !mergeMinutes(additions, rows, code, cutoff, session, high))
+                return LoadResult.failed(Diagnostic.SUPPLEMENT_INVALID);
+            for (var bar : additions.values()) {
+                var existing = bars.putIfAbsent(bar.startedAt(), bar);
+                if (existing != null && !existing.equals(bar)) return LoadResult.failed(Diagnostic.SUPPLEMENT_CONFLICT);
+            }
+            if (!hasWindow(bars, start)) return LoadResult.failed(Diagnostic.SUPPLEMENT_INCOMPLETE);
+            minuteAt = extra.fetchedAt();
+            diagnostic = Diagnostic.RECOVERED;
+        }
+        var window = bars.values().stream().filter(bar -> !bar.startedAt().isBefore(start)).toList();
+        var facts = new JonggaPrecloseStrategy.Facts(open, high, turnover, prior20High(dailyRows, session), window);
+        if (!canRead(asOf, session, deadlineNanos)) return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
+        return new LoadResult(diagnostic, new Observation(facts, day.fetchedAt(), minuteAt));
+    }
+
+    private static boolean sameStock(JsonNode daily, JsonNode extra) {
+        if (!extra.isObject()) return false;
+        String expectedName = daily.path("hts_kor_isnm").textValue();
+        String actualName = extra.path("hts_kor_isnm").textValue();
+        boolean canMatchNames = expectedName != null && !expectedName.isBlank();
+        boolean matchingNames = canMatchNames && actualName != null && expectedName.trim().equals(actualName.trim());
+        // Some responses carry a company name only. Bind it to the code-verified daily response.
+        if (!extra.has("stck_shrn_iscd")) return matchingNames;
+        if (canMatchNames && actualName != null && !matchingNames) return false;
+        return daily.path("stck_shrn_iscd").textValue().equals(extra.path("stck_shrn_iscd").textValue());
+    }
+
+    private static boolean hasWindow(Map<Instant, JonggaPrecloseStrategy.Minute> bars, Instant start) {
+        for (int i = 0; i < WINDOW; i++) {
+            if (!bars.containsKey(start.plus(i, ChronoUnit.MINUTES))) return false;
+        }
+        return true;
+    }
+
+    private boolean canStart(Instant asOf, LocalDate session, long deadlineNanos) {
+        return KisRestThrottle.remaining(deadlineNanos) > HTTP_RESERVE && canRead(asOf, session, deadlineNanos);
     }
 
     private boolean canRead(Instant asOf, LocalDate session, long deadlineNanos) {
@@ -95,7 +198,7 @@ public class JonggaPrecloseKisSource {
         return local.toLocalDate().equals(session) && !time.isBefore(OPEN) && time.isBefore(AUCTION_START);
     }
 
-    private static Map<LocalDate, JsonNode> dailyRows(JsonNode rows, LocalDate session) {
+    private static Map<LocalDate, JsonNode> dailyRows(JsonNode rows, LocalDate session, String code) {
         if (!rows.isArray()) return null;
         Map<LocalDate, JsonNode> byDate = new HashMap<>();
         for (JsonNode row : rows) {
@@ -105,6 +208,7 @@ public class JonggaPrecloseKisSource {
                 && row.properties().stream().allMatch(field -> field.getValue().asText().isBlank())) continue;
             LocalDate date = date(row.path("stck_bsop_date"));
             if (date == null || date.isAfter(session) || !KoreanMarketCalendar.isTradingDay(date)
+                || (row.has("stck_shrn_iscd") && !code.equals(row.path("stck_shrn_iscd").textValue()))
                 || byDate.putIfAbsent(date, row) != null) return null;
         }
         return byDate;
@@ -127,25 +231,24 @@ public class JonggaPrecloseKisSource {
         return recentHigh;
     }
 
-    private static List<JonggaPrecloseStrategy.Minute> minutes(JsonNode rows, String code, Instant asOf,
-                                                               LocalDate session, long dailyHigh) {
-        if (rows == null || !rows.isArray()) return null;
-        Map<Instant, JonggaPrecloseStrategy.Minute> byTime = new TreeMap<>();
+    private static boolean mergeMinutes(Map<Instant, JonggaPrecloseStrategy.Minute> byTime,
+                                        JsonNode rows, String code, Instant cutoff, LocalDate session, long dailyHigh) {
+        if (rows == null || !rows.isArray()) return false;
         for (JsonNode row : rows) {
             if (!session.equals(date(row.path("stck_bsop_date")))
-                || (row.has("stck_shrn_iscd") && !code.equals(row.path("stck_shrn_iscd").textValue()))) return null;
+                || (row.has("stck_shrn_iscd") && !code.equals(row.path("stck_shrn_iscd").textValue()))) return false;
             LocalTime time = minuteTime(row.path("stck_cntg_hour"));
-            if (time == null || time.isBefore(OPEN)) return null;
+            if (time == null || time.isBefore(OPEN)) return false;
             Instant startedAt = session.atTime(time).atZone(KST).toInstant();
-            // KIS can show the previous minute's volume in the open minute before its first trade.
-            if (startedAt.plusSeconds(60).isAfter(asOf)) continue;
+            if (!startedAt.isBefore(cutoff)) continue;
             long close = number(row.path("stck_prpr"));
             long volume = number(row.path("cntg_vol"));
-            if (close <= 0 || close > dailyHigh || volume < 0) return null;
+            // A reported zero is an observation. An absent quantity must never become zero.
+            if (close <= 0 || close > dailyHigh || volume < 0) return false;
             var minute = new JonggaPrecloseStrategy.Minute(startedAt, close, volume);
-            if (byTime.putIfAbsent(startedAt, minute) != null) return null;
+            if (byTime.putIfAbsent(startedAt, minute) != null) return false;
         }
-        return List.copyOf(byTime.values());
+        return true;
     }
 
     private static LocalDate date(JsonNode node) {

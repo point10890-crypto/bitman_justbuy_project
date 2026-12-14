@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /** Independent, bounded, read-only KRX scan completed before the closing call auction. */
@@ -73,7 +74,13 @@ public class JonggaPrecloseScanner {
     private static final int GENERAL_RANK_LIMIT = 80;
     private static final int EVIDENCE_LIMIT = 32;
     private static final int DISPLAY_LIMIT = 3;
-    private static final long BUDGET_NANOS = Duration.ofSeconds(45).toNanos();
+    private static final Duration SCAN_BUDGET = Duration.ofSeconds(60);
+    private static final long MIN_CANDIDATE_NANOS = Duration.ofSeconds(2).toNanos();
+
+    private record ScanRun(Instant started, long startedNanos) {
+        long deadline() { return startedNanos + SCAN_BUDGET.toNanos(); }
+        boolean recovery() { return !started.atZone(KST).toLocalTime().isBefore(RECOVERY_SCAN); }
+    }
 
     private record Ranking(String source, KisApiService.SourceBatch<KisApiService.RankedStock> batch) {}
     private record RankedCandidate(KisApiService.RankedStock stock, double change, String source, Instant fetchedAt) {}
@@ -92,6 +99,8 @@ public class JonggaPrecloseScanner {
     private final KisApiService kis;
     private final JonggaPrecloseKisSource source;
     private final Clock clock;
+    private final LongSupplier nanoTime;
+    private LocalDate recoveryAttemptedOn;
     private final Set<LocalDate> excludedSessions;
     private final JonggaPrecloseSnapshotStore snapshots;
     private volatile Snapshot latest;
@@ -106,21 +115,39 @@ public class JonggaPrecloseScanner {
 
     JonggaPrecloseScanner(KisApiService kis, JonggaPrecloseKisSource source, ObjectMapper mapper,
                          Path dataDir, Clock clock, String excludedSessions) {
+        this(kis, source, mapper, dataDir, clock, excludedSessions, System::nanoTime);
+    }
+
+    JonggaPrecloseScanner(KisApiService kis, JonggaPrecloseKisSource source, ObjectMapper mapper,
+                         Path dataDir, Clock clock, String excludedSessions, LongSupplier nanoTime) {
         this.kis = kis;
         this.source = source;
         this.clock = clock;
+        this.nanoTime = nanoTime;
         this.excludedSessions = Arrays.stream(excludedSessions.split(",")).map(String::trim)
             .filter(value -> !value.isEmpty()).map(LocalDate::parse).collect(Collectors.toUnmodifiableSet());
         this.snapshots = new JonggaPrecloseSnapshotStore(dataDir.resolve("jongga-preclose"), mapper);
     }
 
-    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 41,46,51,53 14 * * MON-FRI}", zone = "Asia/Seoul")
+    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 41,46,51,53 14 * * MON-FRI}", zone = "Asia/Seoul",
+        scheduler = "jonggaPrecloseScheduler")
     public synchronized void scheduledScan() {
         try {
             Instant now = clock.instant();
             var local = now.atZone(KST);
             if (!inScanWindow(now, local.toLocalDate())) return;
-            if (!local.toLocalTime().isBefore(RECOVERY_SCAN) && fullFinalScan(current(local.toLocalDate()))) return;
+            if (!local.toLocalTime().isBefore(RECOVERY_SCAN)) {
+                LocalDate date = local.toLocalDate();
+                Snapshot view = current(date);
+                // A persisted recovery (even an empty one) also prevents duplicate calls after a restart.
+                boolean attempted = date.equals(recoveryAttemptedOn) || view != null
+                    && !view.minuteCutoff().atZone(KST).toLocalTime().isBefore(RECOVERY_SCAN);
+                if (attempted || fullFinalScan(view)) {
+                    log.info("[JonggaPreclose] recovery skipped date={} reason={}", date, attempted ? "already_attempted" : "complete_top3");
+                    return;
+                }
+                recoveryAttemptedOn = date;
+            }
             scanNow();
         } catch (RuntimeException error) {
             log.warn("[JonggaPreclose] scan failed: {}", error.getClass().getSimpleName());
@@ -132,7 +159,8 @@ public class JonggaPrecloseScanner {
         LocalDate date = started.atZone(KST).toLocalDate();
         if (!inScanWindow(started, date)) return;
 
-        long deadline = System.nanoTime() + BUDGET_NANOS;
+        var run = new ScanRun(started, nanoTime.getAsLong());
+        long deadline = run.deadline();
         var rankings = List.of(
             new Ranking("TURNOVER", kis.fetchRealtimeTurnoverRankingSnapshot(TURNOVER_RANK_LIMIT, deadline)),
             new Ranking("FOREIGN_NET_BUY", kis.fetchForeignNetBuyRankingSnapshot(FLOW_RANK_LIMIT, deadline)),
@@ -147,19 +175,23 @@ public class JonggaPrecloseScanner {
         int turnoverRankCount = coverage.getFirst().used() ? coverage.getFirst().rowsReceived() : 0;
         if (rankingAt == null) {
             publish(new Snapshot(SCHEMA_VERSION, STRATEGY_VERSION, date, cutoff, rankingAt, cutoff, UNAVAILABLE,
-                false, 0, 0, List.of(), List.of(), 0, coverage, null, null, null, null));
+                false, 0, 0, List.of(), List.of(), 0, coverage, null, null, null, null),
+                run, 0, false, deadline - nanoTime.getAsLong() <= 0);
             return;
         }
 
         List<RankedCandidate> candidates = rankedCandidates(rankings, coverage);
         int preferredCount = (int) candidates.stream().filter(candidate -> JonggaPrecloseStrategy.inGainBand(candidate.change())).count();
         boolean rankingsComplete = coverage.stream().allMatch(RankingCoverage::complete);
-        boolean complete = rankingsComplete && preferredCount <= EVIDENCE_LIMIT;
+        boolean complete = rankingsComplete;
+        boolean budgetStopped = false;
         List<Assessment> assessments = new ArrayList<>();
         int measuredForRanking = 0;
         for (int i = 0; i < Math.min(candidates.size(), EVIDENCE_LIMIT); i++) {
             if (i >= preferredCount && measuredForRanking >= DISPLAY_LIMIT) break;
-            if (System.nanoTime() >= deadline || !inScanWindow(clock.instant(), date)) {
+            // KIS daily evidence cannot start with less than two seconds left.
+            budgetStopped = deadline - nanoTime.getAsLong() < MIN_CANDIDATE_NANOS;
+            if (budgetStopped || !inScanWindow(clock.instant(), date)) {
                 complete = false;
                 break;
             }
@@ -180,7 +212,9 @@ public class JonggaPrecloseScanner {
                 candidate.source(), candidate.fetchedAt()));
         }
 
-        if (assessments.size() == EVIDENCE_LIMIT && candidates.size() > EVIDENCE_LIMIT && measuredForRanking < DISPLAY_LIMIT) complete = false;
+        boolean evidenceLimited = preferredCount > EVIDENCE_LIMIT
+            || (assessments.size() == EVIDENCE_LIMIT && candidates.size() > EVIDENCE_LIMIT && measuredForRanking < DISPLAY_LIMIT);
+        if (evidenceLimited) complete = false;
         var selected = select(assessments, cutoff);
         Instant publishedAt = clock.instant();
         if (!inScanWindow(publishedAt, date)) return;
@@ -190,7 +224,8 @@ public class JonggaPrecloseScanner {
             : (!signals.isEmpty() || anyMeasured ? PARTIAL : UNAVAILABLE);
         publish(new Snapshot(SCHEMA_VERSION, STRATEGY_VERSION, date, cutoff, rankingAt, publishedAt, status,
             rankingsComplete, turnoverRankCount, assessments.size(), List.copyOf(assessments), List.copyOf(signals),
-            Math.max(preferredCount, assessments.size()), coverage, selected.strict(), selected.relaxed(), selected.watch(), selected.ranked()));
+            Math.max(preferredCount, assessments.size()), coverage, selected.strict(), selected.relaxed(), selected.watch(), selected.ranked()),
+            run, preferredCount, evidenceLimited, budgetStopped);
     }
 
     private RankingCoverage coverage(Ranking ranking, Instant cutoff, LocalDate date) {
@@ -271,7 +306,7 @@ public class JonggaPrecloseScanner {
     }
 
     private static boolean fullFinalScan(Snapshot view) {
-        return view != null && view.signals().size() == DISPLAY_LIMIT
+        return view != null && POSITIVE.equals(view.status()) && view.signals().size() == DISPLAY_LIMIT
             && !view.minuteCutoff().atZone(KST).toLocalTime().isBefore(FINAL_SCAN);
     }
 
@@ -374,14 +409,30 @@ public class JonggaPrecloseScanner {
         }
     }
 
-    private void publish(Snapshot snapshot) {
+    private void publish(Snapshot snapshot, ScanRun run, int preferredCount, boolean evidenceLimited, boolean budgetStopped) {
+        long elapsedNanos = nanoTime.getAsLong() - run.startedNanos();
         synchronized (snapshots) {
             snapshots.write(snapshot);
             latest = snapshot;
             restoredDate = snapshot.date();
         }
-        log.info("[JonggaPreclose] cutoff={} status={} checked={} candidates={}", KST_TIME.format(snapshot.minuteCutoff()),
-            snapshot.status(), snapshot.consideredCount(), snapshot.signals().size());
+        int missing = 0;
+        int unknown = 0;
+        int zeroVolumeCandidates = 0;
+        for (var row : snapshot.assessments()) {
+            if (row.observation() == null) missing++;
+            if (row.judgement() == null) continue;
+            if (!row.judgement().complete()) unknown++;
+            if (row.judgement().checks().stream().anyMatch(check ->
+                    "liquidity.1".equals(check.id()) && "FAIL".equals(check.status()))) zeroVolumeCandidates++;
+        }
+        log.info("[JonggaPreclose] started={} cutoff={} status={} recovery={} checked={} candidates={} preferred={} "
+                + "missingObservations={} unknownJudgements={} zeroVolumeCandidates={} elapsedMs={} budgetMs={} budgetStopped={} "
+                + "evidenceLimit={} evidenceLimited={} rankings={}",
+            KST_TIME.format(run.started()), KST_TIME.format(snapshot.minuteCutoff()), snapshot.status(), run.recovery(),
+            snapshot.consideredCount(), snapshot.signals().size(), preferredCount, missing, unknown, zeroVolumeCandidates,
+            Duration.ofNanos(elapsedNanos).toMillis(), SCAN_BUDGET.toMillis(), budgetStopped,
+            EVIDENCE_LIMIT, evidenceLimited, snapshot.rankingCoverage());
     }
 
     private ConditionSignalDto signal(EvaluatedSignal matched, int rank, Instant cutoff, Instant publishedAt, boolean replay) {

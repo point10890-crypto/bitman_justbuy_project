@@ -1,5 +1,7 @@
 package com.bitman.justbuy.service;
 
+import com.bitman.justbuy.util.StockUniverseFilters;
+
 import com.bitman.justbuy.config.KisProperties;
 import com.bitman.justbuy.config.KisExtendedEvidenceConfig;
 import com.bitman.justbuy.util.KoreanMarketCalendar;
@@ -256,7 +258,7 @@ public class KisApiService {
 
     private ExtendedSnapshot requestExtended(String stockCode, String path, String trId, String parameters,
                                              String outputField, long deadline) {
-        if (stockCode == null || !stockCode.matches("[0-9]{6}")) return emptyExtended("INVALID_INPUT", stockCode);
+        if (!StockUniverseFilters.isKrxStockCode(stockCode)) return emptyExtended("INVALID_INPUT", stockCode);
         if (Thread.currentThread().isInterrupted()) return emptyExtended("CANCELLED", stockCode);
         if (KisRestThrottle.remaining(deadline) <= 0) return emptyExtended("BUDGET_EXCEEDED", stockCode);
         if (!isAvailable()) return emptyExtended("NOT_CONFIGURED", stockCode);
@@ -1018,7 +1020,8 @@ public class KisApiService {
                 String name = item.path("hts_kor_isnm").asText("");
                 String code = item.path("mksc_shrn_iscd").asText("");
                 Long netBuy = strictInvestorQuantity(item.path("frgn_ntby_qty"));
-                if (name.isBlank() || !code.matches("\\d{6}") || netBuy == null
+                if (StockUniverseFilters.isMixedCodeProduct(name, code)) continue;
+                if (name.isBlank() || !StockUniverseFilters.isKrxStockCode(code) || netBuy == null
                     || !isPositivePrice(item.path("stck_prpr").asText(""))) {
                     complete = false;
                     continue;
@@ -1396,7 +1399,8 @@ public class KisApiService {
             for (JsonNode item : output) {
                 String name = item.path("hts_kor_isnm").asText("");
                 String code = item.path(fluctuation ? "stck_shrn_iscd" : "mksc_shrn_iscd").asText("");
-                if (name.isBlank() || !code.matches("\\d{6}") || !isPositivePrice(item.path("stck_prpr").asText(""))) {
+                if (StockUniverseFilters.isMixedCodeProduct(name, code)) continue;
+                if (name.isBlank() || !StockUniverseFilters.isKrxStockCode(code) || !isPositivePrice(item.path("stck_prpr").asText(""))) {
                     complete = false;
                     continue;
                 }

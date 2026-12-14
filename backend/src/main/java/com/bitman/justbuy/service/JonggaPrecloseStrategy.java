@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.Map;
 
 /** Evaluates the observed pre-close setup. Closing auction or subsequent prices are not inputs. */
 final class JonggaPrecloseStrategy {
@@ -72,7 +72,10 @@ final class JonggaPrecloseStrategy {
 
     static Judgement evaluate(Facts facts, double dayChangePct, Instant decisionAt, Profile profile) {
         Instant cutoff = validCutoff(decisionAt);
-        Window window = cutoff == null || facts == null ? null : completedWindow(facts.minutes(), cutoff);
+        // A reported zero is an observed failure of the liquidity requirement. Missing,
+        // duplicate or inconsistent data remains unknown, including when a different bar is zero.
+        var bars = cutoff == null || facts == null ? null : completedBars(facts.minutes(), cutoff);
+        Window window = null;
         long turnover = facts == null ? 0 : facts.turnoverWon();
         ConditionCheck liquidity = check("liquidity.0", "당일 누적 거래대금 100억원 이상",
             cutoff != null && turnover > 0 ? format("%,d원", turnover) : null,
@@ -80,6 +83,17 @@ final class JonggaPrecloseStrategy {
         ConditionCheck change = check("technical.3", "전일 종가 대비 당일 상승률 3~12%",
             cutoff != null && Double.isFinite(dayChangePct) ? format("%+.2f%%", dayChangePct) : null,
             inGainBand(dayChangePct), QUOTE_SOURCE, decisionAt);
+        if (bars != null) {
+            long zeroCount = bars.values().stream().filter(bar -> bar.volume() == 0).count();
+            if (zeroCount == 0) {
+                window = completedWindow(bars, cutoff);
+            } else if (facts.todayOpen() > 0 && facts.todayHigh() >= facts.todayOpen()
+                    && bars.values().stream().allMatch(bar -> bar.close() <= facts.todayHigh())) {
+                var traded = check("liquidity.1", "직전 20개 완료 분봉에 매분 체결 발생",
+                    format("거래량 0주인 분봉 %d개", zeroCount), false, MINUTE_SOURCE, cutoff);
+                return judgement(List.of(), 0, List.of(liquidity, change, traded));
+            }
+        }
         boolean watchRules = profile == Profile.WATCH || profile == Profile.RANK;
         ConditionCheck range = rangeCheck(facts, window, watchRules);
         ConditionCheck weightedMean = meanCheck(window);
@@ -190,7 +204,7 @@ final class JonggaPrecloseStrategy {
         return cutoff;
     }
 
-    private static Window completedWindow(List<Minute> minutes, Instant cutoff) {
+    private static Map<Instant, Minute> completedBars(List<Minute> minutes, Instant cutoff) {
         if (minutes == null) return null;
         Instant start = cutoff.minus(WINDOW_MINUTES, ChronoUnit.MINUTES);
         var indexed = new HashMap<Instant, Minute>(WINDOW_MINUTES);
@@ -198,17 +212,21 @@ final class JonggaPrecloseStrategy {
             if (minute == null || minute.startedAt() == null || minute.startedAt().isBefore(start)
                 || !minute.startedAt().isBefore(cutoff)) continue;
             if (!minute.startedAt().equals(minute.startedAt().truncatedTo(ChronoUnit.MINUTES))
-                || minute.close() <= 0 || minute.volume() <= 0 || indexed.putIfAbsent(minute.startedAt(), minute) != null)
+                || minute.close() <= 0 || minute.volume() < 0 || indexed.putIfAbsent(minute.startedAt(), minute) != null)
                 return null;
         }
         if (indexed.size() != WINDOW_MINUTES) return null;
+        return indexed;
+    }
 
+    private static Window completedWindow(Map<Instant, Minute> indexed, Instant cutoff) {
+        Instant start = cutoff.minus(WINDOW_MINUTES, ChronoUnit.MINUTES);
         BigDecimal previousVolume = BigDecimal.ZERO;
         BigDecimal recentVolume = BigDecimal.ZERO;
         BigDecimal priceVolume = BigDecimal.ZERO;
         long highestClose = 0;
         for (int i = 0; i < WINDOW_MINUTES; i++) {
-            Minute minute = Objects.requireNonNull(indexed.get(start.plus(i, ChronoUnit.MINUTES)));
+            Minute minute = indexed.get(start.plus(i, ChronoUnit.MINUTES));
             BigDecimal volume = decimal(minute.volume());
             priceVolume = priceVolume.add(decimal(minute.close()).multiply(volume));
             highestClose = Math.max(highestClose, minute.close());
@@ -224,7 +242,7 @@ final class JonggaPrecloseStrategy {
     }
 
     private static ConditionCheck check(String id, String criterion, String value, boolean passed, String source, Instant at) {
-        String category = "liquidity.0".equals(id) ? "liquidity" : "technical";
+        String category = id.startsWith("liquidity.") ? "liquidity" : "technical";
         if (value == null) return new ConditionCheck(id, category, criterion, "UNKNOWN", "관측 자료 미확인", "미확인", null);
         return new ConditionCheck(id, category, criterion, passed ? "PASS" : "FAIL", value, source, at.toString());
     }

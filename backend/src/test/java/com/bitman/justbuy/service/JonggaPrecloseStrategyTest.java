@@ -15,6 +15,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JonggaPrecloseStrategyTest {
     private static final Instant DECISION = Instant.parse("2026-11-27T06:20:00Z");
 
+    @Test void explicitZeroVolumeDisqualifiesAllProfilesButGapsAndInvalidBarsStayUnknown() {
+        var sample = new ArrayList<>(bars(40, 120));
+        Minute m = sample.get(10);
+        sample.set(10, new Minute(m.startedAt(), m.close(), 0));
+        for (var profile : JonggaPrecloseStrategy.Profile.values()) {
+            var result = JonggaPrecloseStrategy.evaluate(facts(sample, 10_030L), 8, DECISION, profile);
+            assertThat(result.complete()).isTrue();
+            assertThat(result.eligible()).isFalse();
+            assertThat(result.checks()).anyMatch(c -> c.id().equals("liquidity.1") && c.status().equals("FAIL"));
+        }
+        sample.add(m);
+        assertThat(JonggaPrecloseStrategy.evaluate(facts(sample, 10_030L), 8, DECISION).complete()).isFalse();
+        sample.removeLast();
+        sample.removeFirst();
+        assertThat(JonggaPrecloseStrategy.evaluate(facts(sample, 10_030L), 8, DECISION).complete()).isFalse();
+        sample = new ArrayList<>(bars(40, 120));
+        sample.set(10, new Minute(m.startedAt(), m.close(), -1));
+        assertThat(JonggaPrecloseStrategy.evaluate(facts(sample, 10_030L), 8, DECISION).complete()).isFalse();
+    }
+
     @Test void bothVerifiedSetupsUseCompletedVolumeWithoutRewardingLargerDailyGain() {
         var facts = facts(bars(40, 120), 10_030L);
         var lower = JonggaPrecloseStrategy.evaluate(facts, 3, DECISION);

@@ -9,14 +9,17 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -26,6 +29,8 @@ class JonggaPrecloseKisSourceTest {
     private static final String CODE = "005930";
     private static final String PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice";
     private static final String TR_ID = "FHKST03010100";
+    private static final String SUPPLEMENT_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice";
+    private static final String SUPPLEMENT_TR = "FHKST03010230";
     private static final LocalDate SESSION = LocalDate.of(2026, 11, 30);
     private static final Instant AS_OF = Instant.parse("2026-11-30T06:18:30Z");
     private static final Instant DAILY_AT = AS_OF.plusSeconds(1);
@@ -51,7 +56,8 @@ class JonggaPrecloseKisSourceTest {
         assertThat(facts.todayHigh()).isEqualTo(10_800);
         assertThat(facts.turnoverWon()).isEqualTo(10_000_000_001L);
         assertThat(facts.prior20High()).isEqualTo(10_519);
-        assertThat(facts.minutes()).containsExactly(
+        assertThat(facts.minutes()).hasSize(20);
+        assertThat(facts.minutes().subList(18, 20)).containsExactly(
             new JonggaPrecloseStrategy.Minute(Instant.parse("2026-11-30T06:16:00Z"), 10_300, 135),
             new JonggaPrecloseStrategy.Minute(Instant.parse("2026-11-30T06:17:00Z"), 10_350, 142));
         verify(kis).fetchVerifiedReadOnly(PATH, TR_ID, Map.of(
@@ -84,6 +90,11 @@ class JonggaPrecloseKisSourceTest {
         var wrongCode = daily(20);
         ((ObjectNode) wrongCode.path("output1")).put("stck_shrn_iscd", "000660");
         stubDaily(wrongCode, DAILY_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+
+        var wrongBarCode = daily(20);
+        ((ObjectNode) wrongBarCode.path("output2").get(7)).put("stck_shrn_iscd", "000660");
+        stubDaily(wrongBarCode, DAILY_AT);
         assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
 
         var missingCash = daily(20);
@@ -149,6 +160,164 @@ class JonggaPrecloseKisSourceTest {
         verifyNoInteractions(kis);
     }
 
+    @Test void repairsOnlyTheMissingMinutesAtTheSameCutoffAndRecordsTheLaterFetch() {
+        stubDaily(daily(20), DAILY_AT);
+        var rows = minutes();
+        var missing = rows.remove(7);
+        stubMinutes(rows, CODE, DAILY_AT);
+        var additions = mapper.createArrayNode().add(missing).add(rows.get(0));
+        addMinute(additions, "20261130", "151800", 10_350, 500);
+        stubSupplement(supplement(additions), MINUTE_AT);
+
+        var result = source.inspect(CODE, AS_OF, DEADLINE);
+        assertThat(result.diagnostic()).isEqualTo(JonggaPrecloseKisSource.Diagnostic.RECOVERED);
+        assertThat(result.observation().minuteFetchedAt()).isEqualTo(MINUTE_AT);
+        var bars = result.observation().facts().minutes();
+        assertThat(bars).hasSize(20);
+        assertThat(bars.getFirst().startedAt()).isEqualTo(Instant.parse("2026-11-30T05:58:00Z"));
+        assertThat(bars.getLast().startedAt()).isEqualTo(Instant.parse("2026-11-30T06:17:00Z"));
+        verify(kis).fetchVerifiedReadOnly(SUPPLEMENT_PATH, SUPPLEMENT_TR, Map.of(
+            "FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", CODE, "FID_INPUT_DATE_1", "20261130",
+            "FID_INPUT_HOUR_1", "151830", "FID_FAKE_TICK_INCU_YN", "N", "FID_PW_DATA_INCU_YN", "N"), DEADLINE);
+    }
+
+    @Test void preservesReportedZeroVolumeWithoutReplacingItOrSubmittingAnotherRequest() {
+        stubDaily(daily(20), DAILY_AT);
+        var rows = minutes();
+        for (var row : rows) ((ObjectNode) row).put("cntg_vol", "0");
+        stubMinutes(rows, CODE, MINUTE_AT);
+        var bars = source.load(CODE, AS_OF, DEADLINE).orElseThrow().facts().minutes();
+        assertThat(bars).hasSize(20).allMatch(bar -> bar.volume() == 0);
+        verify(kis, never()).fetchVerifiedReadOnly(eq(SUPPLEMENT_PATH), eq(SUPPLEMENT_TR), anyMap(), anyLong());
+    }
+
+    @Test void zeroCanBeConfirmedButCannotBeReplacedByPositiveVolume() {
+        stubDaily(daily(20), DAILY_AT);
+        var primary = minutes();
+        primary.remove(10);
+        ((ObjectNode) primary.get(0)).put("cntg_vol", "0");
+        stubMinutes(primary, CODE, DAILY_AT);
+        stubSupplement(supplement(minutes()), MINUTE_AT);
+        assertThat(source.inspect(CODE, AS_OF, DEADLINE).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.SUPPLEMENT_CONFLICT);
+
+        var extra = minutes();
+        ((ObjectNode) extra.get(0)).put("cntg_vol", "0");
+        stubSupplement(supplement(extra), MINUTE_AT);
+        var bars = source.load(CODE, AS_OF, DEADLINE).orElseThrow().facts().minutes();
+        assertThat(bars).hasSize(20);
+        assertThat(bars.getLast().volume()).isZero();
+    }
+
+    @Test void neverConvertsMissingNegativeOrMalformedVolumeToZero() {
+        stubDaily(daily(20), DAILY_AT);
+        var rows = minutes();
+        ((ObjectNode) rows.get(3)).remove("cntg_vol");
+        stubMinutes(rows, CODE, MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+        for (var value : new String[]{"-1", "", "NA", "1.5"}) {
+            ((ObjectNode) rows.get(3)).put("cntg_vol", value);
+            assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+        }
+        verify(kis, never()).fetchVerifiedReadOnly(eq(SUPPLEMENT_PATH), eq(SUPPLEMENT_TR), anyMap(), anyLong());
+    }
+
+    @Test void incompleteSupplementStopsAfterOneAttemptWithoutBorrowingAnEarlierMinute() {
+        stubDaily(daily(20), DAILY_AT);
+        var incomplete = minutes();
+        incomplete.remove(1);
+        addMinute(incomplete, "20261130", "145700", 10_300, 150);
+        stubMinutes(incomplete, CODE, MINUTE_AT);
+        stubSupplement(supplement(incomplete), MINUTE_AT);
+        assertThat(source.inspect(CODE, AS_OF, DEADLINE).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.SUPPLEMENT_INCOMPLETE);
+        verify(kis).fetchVerifiedReadOnly(eq(SUPPLEMENT_PATH), eq(SUPPLEMENT_TR), anyMap(), eq(DEADLINE));
+    }
+
+    @Test void rejectsConflictingClosesDuplicateMinutesAndWrongSupplementIdentity() {
+        stubDaily(daily(20), DAILY_AT);
+        var rows = minutes();
+        rows.remove(7);
+        stubMinutes(rows, CODE, MINUTE_AT);
+        var conflict = minutes();
+        ((ObjectNode) conflict.get(0)).put("stck_prpr", "10349");
+        stubSupplement(supplement(conflict), MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+
+        var duplicated = minutes();
+        duplicated.add(duplicated.get(2));
+        stubSupplement(supplement(duplicated), MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+
+        var wrongCompany = supplement(minutes());
+        ((ObjectNode) wrongCompany.path("output1")).put("stck_shrn_iscd", "000660");
+        stubSupplement(wrongCompany, MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+
+        var wrongDay = minutes();
+        ((ObjectNode) wrongDay.get(7)).put("stck_bsop_date", "20261127");
+        stubSupplement(supplement(wrongDay), MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+
+        var impossible = minutes();
+        ((ObjectNode) impossible.get(7)).put("stck_prpr", "10801");
+        stubSupplement(supplement(impossible), MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+    }
+
+    @Test void nameOnlySupplementRequiresTheSameNameFromTheCodeVerifiedDailyResponse() {
+        var daily = daily(20);
+        ((ObjectNode) daily.path("output1")).put("hts_kor_isnm", "테스트전자");
+        stubDaily(daily, DAILY_AT);
+        stubMinutes(mapper.createArrayNode(), CODE, MINUTE_AT);
+        var extra = supplement(minutes());
+        var identity = (ObjectNode) extra.path("output1");
+        identity.remove("stck_shrn_iscd");
+        stubSupplement(extra, MINUTE_AT);
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+        identity.put("hts_kor_isnm", "테스트전자우");
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+        identity.put("hts_kor_isnm", "테스트전자");
+        assertThat(source.inspect(CODE, AS_OF, DEADLINE).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.RECOVERED);
+        identity.put("stck_shrn_iscd", "000660");
+        assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+    }
+
+    @Test void rejectsAStaleFutureOrOutOfOrderSupplement() {
+        stubDaily(daily(20), DAILY_AT);
+        stubMinutes(mapper.createArrayNode(), CODE, MINUTE_AT);
+        for (var fetchedAt : new Instant[]{AS_OF.minusSeconds(1), MINUTE_AT.plusSeconds(1), DAILY_AT}) {
+            stubSupplement(supplement(minutes()), fetchedAt);
+            assertThat(source.load(CODE, AS_OF, DEADLINE)).isEmpty();
+        }
+    }
+
+    @Test void noExtraRequestOnExhaustedTimeBudget() {
+        var deadline = System.nanoTime() + 1_000_000_000L;
+        assertThat(source.inspect(CODE, AS_OF, deadline).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.BUDGET_EXCEEDED);
+        verifyNoInteractions(kis);
+        stubDaily(daily(20), DAILY_AT);
+        when(kis.fetchMinuteEvidence(CODE, AS_OF, DEADLINE)).thenReturn(
+            new KisApiService.ExtendedSnapshot("BUDGET_EXCEEDED", CODE, MINUTE_AT, mapper.createArrayNode()));
+        assertThat(source.inspect(CODE, AS_OF, DEADLINE).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.BUDGET_EXCEEDED);
+        verify(kis, never()).fetchVerifiedReadOnly(eq(SUPPLEMENT_PATH), eq(SUPPLEMENT_TR), anyMap(), anyLong());
+    }
+
+    private ObjectNode supplement(ArrayNode rows) {
+        var body = mapper.createObjectNode().put("rt_cd", "0");
+        body.putObject("output1").put("stck_shrn_iscd", CODE);
+        body.set("output2", rows);
+        return body;
+    }
+
+    private void stubSupplement(ObjectNode body, Instant fetchedAt) {
+        when(kis.fetchVerifiedReadOnly(eq(SUPPLEMENT_PATH), eq(SUPPLEMENT_TR), anyMap(), eq(DEADLINE)))
+            .thenReturn(new KisApiService.ReadOnlySnapshot("AVAILABLE", fetchedAt, body));
+    }
+
     private void stubDaily(ObjectNode body, Instant fetchedAt) {
         when(kis.fetchVerifiedReadOnly(eq(PATH), eq(TR_ID), anyMap(), eq(DEADLINE)))
             .thenReturn(new KisApiService.ReadOnlySnapshot("AVAILABLE", fetchedAt, body));
@@ -182,6 +351,10 @@ class JonggaPrecloseKisSourceTest {
         var rows = mapper.createArrayNode();
         addMinute(rows, "20261130", "151700", 10_350, 142);
         addMinute(rows, "20261130", "151600", 10_300, 135);
+        for (int offset = 3; offset <= 20; offset++) {
+            String time = LocalTime.of(15, 18).minusMinutes(offset).format(DateTimeFormatter.ofPattern("HHmmss"));
+            addMinute(rows, "20261130", time, 10_200, 120);
+        }
         return rows;
     }
 

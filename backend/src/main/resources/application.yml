@@ -45,7 +45,7 @@ spring:
 bitman:
   ai:
     openai-api-key: ${OPENAI_API_KEY:}
-    grok-api-key: ${XAI_API_KEY:}
+    grok-api-key: ${XAI_API_KEY:${GROK_API_KEY:}}
     gemini-api-key: ${GOOGLE_API_KEY:}
     deepseek-api-key: ${DEEPSEEK_API_KEY:}
     deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}

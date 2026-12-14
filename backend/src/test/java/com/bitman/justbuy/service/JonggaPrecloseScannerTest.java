@@ -9,11 +9,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -160,6 +162,9 @@ class JonggaPrecloseScannerTest {
         later.scheduledScan();
         assertThat(saved().status()).isEqualTo("CLOSING_PRECLOSE_UNAVAILABLE");
         assertThat(saved().signals()).isEmpty();
+        later.scheduledScan();
+        scanner(Instant.parse("2026-11-30T05:54:35Z")).scheduledScan();
+        verify(kis, times(2)).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
         for (var reader : List.of(later, scanner(Instant.parse("2026-11-30T06:31:00Z")))) {
             var retained = reader.section().orElseThrow();
             assertThat(retained.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_RETAINED");
@@ -169,7 +174,66 @@ class JonggaPrecloseScannerTest {
     }
 
     @Test
-    void runsRecoveryOnlyWhenTheFinalRoundLacksAFullTopThree() {
+    void recoversAPartialTopThreeExactlyOnceAndRetainsItIfTheRetryLosesEvidence() {
+        Instant retryAt = Instant.parse("2026-11-30T05:53:00Z");
+        var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
+            .thenReturn(new KisApiService.SourceBatch<>(rows, SCAN_AT, false),
+                new KisApiService.SourceBatch<>(rows, retryAt, true));
+        when(source.load(anyString(), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
+        when(source.load(eq("005930"), eq(retryAt), anyLong()))
+            .thenReturn(Optional.of(observation(retryAt, 10650, 15_000_000_000L)));
+        var first = scanner(SCAN_AT);
+        first.scheduledScan();
+        var partial = first.section().orElseThrow();
+        assertThat(partial.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(partial.signals()).hasSize(3);
+
+        var recovery = scanner(retryAt);
+        recovery.scheduledScan();
+        recovery.scheduledScan();
+        scanner(retryAt.plusSeconds(95)).scheduledScan();
+
+        assertThat(saved().minuteCutoff()).isEqualTo(retryAt);
+        assertThat(saved().signals()).hasSize(1);
+        var retained = recovery.section().orElseThrow();
+        assertThat(retained.sourceStatus()).isEqualTo("CLOSING_PRECLOSE_RETAINED");
+        assertThat(retained.signals()).isEqualTo(partial.signals());
+        assertThat(retained.asOf()).isEqualTo(partial.asOf());
+        verify(kis, times(2)).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
+        verify(source, times(3)).load(anyString(), eq(retryAt), anyLong());
+    }
+
+    @Test
+    void skipsRecoveryForACompleteFinalTopThree() {
+        var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
+            .thenReturn(new KisApiService.SourceBatch<>(rows, SCAN_AT, true));
+        when(source.load(anyString(), eq(SCAN_AT), anyLong())).thenReturn(Optional.of(observation()));
+        scanner(SCAN_AT).scheduledScan();
+        assertThat(saved().status()).isEqualTo("CLOSING_PRECLOSE");
+        assertThat(saved().signals()).hasSize(3);
+
+        scanner(Instant.parse("2026-11-30T05:53:00Z")).scheduledScan();
+
+        verify(kis).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
+        assertThat(saved().minuteCutoff()).isEqualTo(SCAN_AT);
+    }
+
+    @Test
+    void doesNotRepeatADelayedRecoveryAfterAnExceptionBeforePublication() {
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong())).thenThrow(new IllegalStateException());
+        var scanner = scanner(Instant.parse("2026-11-30T05:54:35Z"));
+
+        scanner.scheduledScan();
+        scanner.scheduledScan();
+
+        verify(kis).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
+        verifyNoInteractions(source);
+    }
+
+    @Test
+    void doesNotRepeatRecoveryWhenItReturnsAPartialTopThree() {
         Instant retryAt = Instant.parse("2026-11-30T05:53:00Z");
         var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"), row("현대차", "005380", "6"));
         when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong()))
@@ -183,6 +247,8 @@ class JonggaPrecloseScannerTest {
         recovery.scheduledScan();
 
         assertThat(saved().minuteCutoff()).isEqualTo(retryAt);
+        // The default supplemental rankings are 95 seconds old at the recovery cutoff.
+        assertThat(saved().status()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
         assertThat(saved().signals()).hasSize(3);
         verify(kis, times(2)).fetchRealtimeTurnoverRankingSnapshot(eq(30), anyLong());
     }
@@ -426,6 +492,31 @@ class JonggaPrecloseScannerTest {
         assertThat(saved().assessments()).extracting(JonggaPrecloseScanner.Assessment::stockCode, JonggaPrecloseScanner.Assessment::dayChangePct)
             .containsExactly(org.assertj.core.groups.Tuple.tuple("000660", 6.0), org.assertj.core.groups.Tuple.tuple("005930", 13.0));
         verify(source, times(2)).load(anyString(), eq(SCAN_AT), anyLong());
+    }
+
+    @Test
+    void sharesSixtySecondsWithRankingsAndDoesNotStartAnotherCandidateWithLessThanTwoSecondsLeft() {
+        var nanos = new AtomicLong(1000L);
+        long deadline = nanos.get() + Duration.ofSeconds(60).toNanos();
+        var scanner = new JonggaPrecloseScanner(kis, source, new ObjectMapper().findAndRegisterModules(), data,
+            Clock.fixed(SCAN_AT, ZoneOffset.UTC), "", nanos::get);
+        var rows = List.of(row("삼성전자", "005930", "6"), row("SK하이닉스", "000660", "6"));
+        when(kis.fetchRealtimeTurnoverRankingSnapshot(eq(30), eq(deadline)))
+            .thenReturn(new KisApiService.SourceBatch<>(rows, SCAN_AT, true));
+        when(source.load(eq("005930"), eq(SCAN_AT), eq(deadline))).thenAnswer(invocation -> {
+            nanos.set(deadline - Duration.ofMillis(1999).toNanos());
+            return Optional.of(observation());
+        });
+
+        scanner.scanNow();
+
+        verify(kis).fetchRealtimeTurnoverRankingSnapshot(eq(30), eq(deadline));
+        verify(source).load(anyString(), eq(SCAN_AT), anyLong());
+        var snapshot = saved();
+        assertThat(snapshot.status()).isEqualTo("CLOSING_PRECLOSE_PARTIAL");
+        assertThat(snapshot.consideredCount()).isEqualTo(1);
+        assertThat(snapshot.candidateCount()).isEqualTo(2);
+        assertThat(snapshot.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("005930");
     }
 
     @Test

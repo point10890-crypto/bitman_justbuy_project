@@ -38,8 +38,17 @@ public class MultiAgentOrchestrator {
     private static final Logger log = LoggerFactory.getLogger(MultiAgentOrchestrator.class);
 
     private final List<AiAgent> agents;
-    /** Grok 실패 시 폴백 — Round 1 에서만 사용. 직접 iterate 안 함. */
+    /** Round 1 research fallback when Grok is unconfigured or its call fails. */
     private final GeminiAgent geminiFallback;
+    private static final String WEB_RESEARCH = """
+
+        국내 주식의 뉴스와 공시를 검색해 날짜와 출처를 대조하세요. 수급과 가격은 입력된 KIS 관측값을 우선하세요.
+        확인할 수 없는 수치는 추정하지 말고 제공된 후보 밖의 종목을 추가하지 마세요.
+        """;
+
+    private boolean canUseGemini() {
+        return geminiFallback != null && geminiFallback.isAvailable();
+    }
     private final MarketDataService marketDataService;
     private final ConsensusEngine consensusEngine;
     private final DartApiService dartApiService;
@@ -96,9 +105,7 @@ public class MultiAgentOrchestrator {
                                    KisApiService kisApiService,
                                    TrackRecordService trackRecordService,
                                    RestTemplate restTemplate, ObjectMapper objectMapper) {
-        // ★ v2.8.6 (2026-04-29): Gemini 는 fallback 전용 — 정규 agent list 에서 분리
-        //   Grok analyze 실패(error/skipped/empty) 시 Gemini 가 자동 대체.
-        //   Grok 정상 동작 시 Gemini 호출 0 → 토큰 0.
+        // Gemini fills the research slot only when Grok is unconfigured or fails.
         this.geminiFallback = allAgents.stream()
             .filter(a -> a instanceof GeminiAgent)
             .map(a -> (GeminiAgent) a)
@@ -107,8 +114,9 @@ public class MultiAgentOrchestrator {
         this.agents = allAgents.stream()
             .filter(a -> !(a instanceof GeminiAgent))
             .toList();
-        log.info("[Orchestrator] Initialized: {} primary agents, gemini fallback {}",
-            this.agents.size(), this.geminiFallback != null ? "available" : "disabled");
+        log.info("[Orchestrator] web research provider={} geminiFallbackConfigured={}",
+            this.agents.stream().anyMatch(a -> a instanceof GrokAgent && a.isAvailable()) ? "grok"
+                : canUseGemini() ? "gemini" : "unavailable", canUseGemini());
 
         this.marketDataService = marketDataService;
         this.consensusEngine = consensusEngine;
@@ -306,7 +314,7 @@ public class MultiAgentOrchestrator {
             + "  - 연관 테마: 관련 종목 가격 반응, 동반 상승 여부, 확산성\n"
             + "  - 대장주 판별: 같은 테마 안에서 거래대금·상승률·뉴스 집중도가 가장 강한지\n"
             + "  - 목표가: XX,XXX원 / 손절: XX,XXX원\n"
-            + "  - ChatGPT DART 공시 분석 + Grok 실시간 뉴스 검색 결합\n"
+            + "  - DART 공시와 조회 시각이 확인된 KIS 자료를 뉴스와 함께 대조\n"
             + "검증된 재료가 있는 후보만 우선. 재료 발생 시간을 모르면 미확인으로 명시.");
 
         m.put("REVERSAL_EDGE",
@@ -526,7 +534,11 @@ public class MultiAgentOrchestrator {
             : "[\uC624\uB298: " + today + "] [\uBAA8\uB4DC: " + mode + "] " + modeInstruction + "\n\n" + marketDataText + "\n\n\uC0AC\uC6A9\uC790 \uC9C8\uBB38: " + query;
 
         // Round 1: Parallel execution with Virtual Threads — 에이전트별 전문화 프롬프트
-        List<AiAgent> availableAgents = agents.stream().filter(AiAgent::isAvailable).toList();
+        List<AiAgent> availableAgents = new ArrayList<>(agents.stream().filter(AiAgent::isAvailable).toList());
+        if (agents.stream().anyMatch(a -> a instanceof GrokAgent && !a.isAvailable()) && canUseGemini()) {
+            availableAgents.add(geminiFallback);
+            log.info("[Orchestrator] grok not configured, using gemini for web research");
+        }
         List<AgentResult> skippedResults = agents.stream()
             .filter(a -> !a.isAvailable())
             .map(a -> AgentResult.skipped(a.name(), "API key not configured"))
@@ -543,6 +555,7 @@ public class MultiAgentOrchestrator {
                     checkBudget(deadline);
                     // ★ 에이전트별 전문화 프롬프트 + 구조화 출력 지시 적용
                     String agentSystemPrompt = baseSystemPrompt + AgentRoles.getFullSuffix(agent.name());
+                    if (agent == geminiFallback) agentSystemPrompt += WEB_RESEARCH;
 
                     // ★ 수급분석 모드: 에이전트별 차별화
                     if ("\uC218\uAE09\uBD84\uC11D".equals(mode)) {
@@ -555,13 +568,13 @@ public class MultiAgentOrchestrator {
                                 + "  - '오늘 기관 순매수 동향' (dart.fss.or.kr 검색)\n"
                                 + "  - '코스피 수급 동향' '프로그램 매매'\n"
                                 + "  - X 피드: '외국인매수', '기관수급', '코스피' 실시간 반응\n"
-                                + "당신이 검색한 실시간 수급 데이터가 ChatGPT의 추정보다 정확합니다.\n"
+                                + "수급 수치는 제공된 KIS 관측값을 우선하고 검색한 자료의 날짜·시장·단위가 다르면 따로 설명하세요. 추정값을 만들지 마세요.\n"
                                 + "수급 데이터 기준 시각을 반드시 명시하세요 (예: 2026-04-03 10:30 KST 기준).";
                         } else if ("chatgpt".equals(agent.name())) {
                             // ChatGPT: 수급 수치 주의 + 전문 영역(매크로/기술/펀더멘탈) 집중
                             agentSystemPrompt += "\n\n⚠️ [수급분석 모드 — 수급 환각 방지 규칙]\n"
-                                + "1. 외국인/기관 순매수 금액·수량 등 구체적 수급 수치는 반드시 웹검색 출처가 있어야 합니다. 출처 없으면 쓰지 마세요.\n"
-                                + "2. 수급 수치 추정(예: '외국인 143억 순매수')은 Grok이 담당합니다. 당신은 검색 결과 기반으로만 수급 수치를 언급하세요.\n"
+                                + "1. 외국인·기관의 순매수 수량과 금액은 기준 시각과 단위가 확인된 KIS 자료를 우선하세요.\n"
+                                + "2. 출처가 확인되지 않은 수급 수치는 추정하지 말고 미확인으로 표시하세요.\n"
                                 + "3. 당신의 수급분석 기여 영역:\n"
                                 + "   - 매크로 환경이 수급에 미치는 구조적 영향 (금리/환율 → 외국인 자금 흐름)\n"
                                 + "   - 밸류에이션 관점에서 기관 매수 유인 분석 (PER/PBR 저평가 여부)\n"
@@ -580,12 +593,13 @@ public class MultiAgentOrchestrator {
                         // ★ v2.8.6 (2026-04-29): Grok 실패 시 Gemini 자동 폴백
                         //   xAI team_blocked / 401 / network error 등으로 grok 이 success 외 status 반환 시
                         //   Gemini 가 동일 프롬프트로 재분석. 토큰 비용 추가지만 분석 누락 방지.
-                        if (geminiFallback != null && geminiFallback.isAvailable()
-                                && !"success".equals(result.status())) {
+                        if (canUseGemini() && (!"success".equals(result.status())
+                                || result.content() == null || result.content().isBlank())) {
                             log.warn("[Orchestrator] grok failed (status={}, {}ms) → Gemini 폴백 시작",
                                 result.status(), result.durationMs());
                             checkBudget(deadline);
-                            AgentResult fallback = geminiFallback.analyze(agentSystemPrompt, userMessage);
+                            AgentResult fallback = geminiFallback.analyze(
+                                baseSystemPrompt + AgentRoles.getFullSuffix("gemini") + WEB_RESEARCH, userMessage);
                             log.info("[Orchestrator] gemini fallback finished ({}ms, status={})",
                                 fallback.durationMs(), fallback.status());
                             result = fallback;
@@ -594,7 +608,7 @@ public class MultiAgentOrchestrator {
                         result = agent.analyze(agentSystemPrompt, userMessage);
                     }
                     log.info("[Orchestrator] {} finished ({}ms, status={})",
-                        agent.name(), result.durationMs(), result.status());
+                        result.agent(), result.durationMs(), result.status());
                     return result;
                 }))
                 .toList();

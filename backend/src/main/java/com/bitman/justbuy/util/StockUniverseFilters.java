@@ -61,9 +61,20 @@ public final class StockUniverseFilters {
     private StockUniverseFilters() {
     }
 
+    // KIS reports newly issued KRX codes such as 0091L0 alongside legacy numeric codes.
+    public static boolean isKrxStockCode(String code) {
+        return code != null && code.matches("[0-9]{4}[0-9A-Z][0-9]");
+    }
+
+    /** Recognizable mixed-code products in the all-market rankings are outside the stock screen. */
+    public static boolean isMixedCodeProduct(String name, String code) {
+        if (code == null || name == null || name.isBlank()) return false;
+        if (code.matches("Q[0-9A-Z]{6}")) return name.toUpperCase(Locale.ROOT).contains("ETN");
+        return code.matches("[0-9]{4}[A-Z][0-9]") && isExchangeTradedProductName(name);
+    }
+
     public static boolean isKoreanSpotEquity(String name, String code) {
-        return code != null
-            && code.matches("\\d{6}")
+        return isKrxStockCode(code)
             && name != null
             && !name.isBlank()
             && !isExchangeTradedProductName(name);

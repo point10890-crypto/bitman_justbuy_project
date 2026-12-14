@@ -149,6 +149,37 @@ class KisRankingIntegrityTest {
     }
 
     @Test
+    void aMixedKrxPageKeepsNewEquityCodesAndIgnoresIdentifiedProducts() {
+        String items = """
+            {"rt_cd":"0","output":[
+              {"mksc_shrn_iscd":"0091L0","hts_kor_isnm":"가상전자","stck_prpr":"5300","prdy_ctrt":"4.11","frgn_ntby_qty":"520"},
+              {"mksc_shrn_iscd":"0193T0","hts_kor_isnm":"KODEX 테스트","stck_prpr":"10000","prdy_ctrt":"1"},
+              {"mksc_shrn_iscd":"Q530107","hts_kor_isnm":"테스트 ETN","stck_prpr":"8000","prdy_ctrt":"2"},
+              {"mksc_shrn_iscd":"0227D0","hts_kor_isnm":"테스트스팩","stck_prpr":"2100","prdy_ctrt":"2"}]}
+            """;
+        when(http.exchange(contains("volume-rank"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok(items));
+        when(http.exchange(contains("foreign-institution-total"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok(items));
+        for (var batch : List.of(service.fetchRealtimeTurnoverRankingSnapshot(30),
+                service.fetchRealtimeVolumeRankingSnapshot(80), service.fetchForeignNetBuyRankingSnapshot(40))) {
+            assertThat(batch.complete()).isTrue();
+            assertThat(batch.rows()).extracting(KisApiService.RankedStock::code).containsExactly("0091L0");
+        }
+        assertThat(com.bitman.justbuy.util.StockUniverseFilters.isKoreanSpotEquity("가상전자", "0091L0")).isTrue();
+    }
+
+    @Test
+    void unidentifiedRowsStillInvalidateTheRanking() {
+        when(http.exchange(contains("volume-rank"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":[{"hts_kor_isnm":"미확인","mksc_shrn_iscd":"Q530107",
+                "stck_prpr":"5000","prdy_ctrt":"1"}]}
+                """));
+        assertThat(service.fetchRealtimeVolumeRankingSnapshot(80).complete()).isFalse();
+    }
+
+    @Test
     void invalidIdentityAndPercentagePriceAreExcludedFromRanks() {
         when(http.exchange(contains("volume-rank"), eq(HttpMethod.GET), any(), eq(String.class)))
             .thenReturn(ResponseEntity.ok("""
