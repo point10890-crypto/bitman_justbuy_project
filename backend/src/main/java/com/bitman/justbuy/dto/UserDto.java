@@ -1,6 +1,7 @@
 package com.bitman.justbuy.dto;
 
 import com.bitman.justbuy.entity.User;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -20,9 +21,15 @@ public record UserDto(
     LocalDateTime subscriptionApprovedAt,
     LocalDateTime createdAt,
     /** 텔레그램 연결 여부. chat id 원문은 내려주지 않는다(노출 시 타인이 사칭 발송 가능). */
-    boolean telegramLinked
+    boolean telegramLinked,
+    /** 관리자 회원 목록용. 현재 신청의 입금 확인에는 subscriptionRequestedAt만 사용한다. */
+    @JsonInclude(JsonInclude.Include.NON_NULL) LocalDateTime lastSubscriptionRequestedAt
 ) {
     public static UserDto from(User user) {
+        return forAdminList(user, null);
+    }
+
+    public static UserDto forAdminList(User user, LocalDateTime lastRequest) {
         return new UserDto(
             user.getId(),
             user.getEmail(),
@@ -36,7 +43,8 @@ public record UserDto(
             user.getSubscriptionEndDate(),
             user.getSubscriptionApprovedAt(),
             user.getCreatedAt(),
-            user.getTelegramChatId() != null && !user.getTelegramChatId().isBlank()
+            user.getTelegramChatId() != null && !user.getTelegramChatId().isBlank(),
+            lastRequest
         );
     }
 }

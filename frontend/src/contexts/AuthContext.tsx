@@ -7,7 +7,7 @@ import {
   type UserDto,
   type SubscriptionPlanId,
 } from '../api/authApi'
-import { memberTierOf } from '../lib/memberTier'
+import { memberTierOf, subscriptionExpiresAt } from '../lib/memberTier'
 import { authPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
 import { ApiError } from '../api/subscriptionGate'
 
@@ -53,30 +53,34 @@ const REMEMBER_KEY = 'bitman_remember'
 // 기존 임포트 경로를 깨지 않는다.
 export { isSubscriptionExpired } from '../lib/memberTier'
 
-function dtoToUser(dto: UserDto): User {
-  const tier = memberTierOf(dto)
-  const rawSubscription = dto.subscription.toLowerCase() as User['subscription']
-  const isExpired = tier === 'EXPIRED'
-  const isPendingRenewal = tier === 'ACTIVE' && dto.subscription.toLowerCase() === 'pending'
-
+function normalizeSubscription(user: User): User {
+  // 연장 신청자는 기존 이용 기간 중에만 PRO로 표시한다.
+  const tier = memberTierOf(user)
+  const pending = user.subscription === 'pending' || !!user.subscriptionRenewalPending
   return {
+    ...user,
+    subscription: tier === 'ACTIVE' ? 'pro' : tier === 'PENDING' ? 'pending' : 'free',
+    subscriptionExpired: tier === 'EXPIRED',
+    subscriptionRenewalPending: user.role !== 'ADMIN' && tier === 'ACTIVE' && pending,
+  }
+}
+
+function dtoToUser(dto: UserDto): User {
+  return normalizeSubscription({
     id: dto.id,
     email: dto.email,
     name: dto.name,
     role: dto.role,
-    // ADMIN은 무기한 PRO 고정. 연장 승인 대기 중인 기존 PRO는 남은 기간 동안 계속 PRO로 취급한다.
-    subscription: tier === 'ACTIVE' ? 'pro' : isExpired ? 'free' : rawSubscription,
+    subscription: dto.subscription.toLowerCase() as User['subscription'],
     subscriptionEndDate: dto.subscriptionEndDate ?? undefined,
     subscriptionApprovedAt: dto.subscriptionApprovedAt ?? undefined,
     subscriptionRequestedAt: dto.subscriptionRequestedAt ?? undefined,
-    subscriptionExpired: isExpired,
-    subscriptionRenewalPending: isPendingRenewal,
     subscriptionPlan: dto.subscriptionPlan ?? undefined,
     requestedSubscriptionPlan: dto.requestedSubscriptionPlan ?? undefined,
     telegramLinked: dto.telegramLinked ?? false,
     depositorName: dto.depositorName ?? undefined,
     createdAt: dto.createdAt,
-  }
+  })
 }
 
 function usePersistentStorage() {
@@ -121,15 +125,7 @@ function getStoredUser(): User | null {
     }
     // 캐시된 사용자도 같은 판정을 다시 통과시킨다. 날짜가 넘어간 뒤 앱을 열면
     // 저장 시점의 티어가 더 이상 맞지 않는다.
-    const user = parsed as User
-    const rawSubscription = user.subscriptionRenewalPending ? 'pending' : user.subscription
-    const tier = memberTierOf({ ...user, subscription: rawSubscription })
-    return {
-      ...user,
-      subscription: tier === 'ACTIVE' ? 'pro' : tier === 'EXPIRED' ? 'free' : rawSubscription,
-      subscriptionExpired: tier === 'EXPIRED',
-      subscriptionRenewalPending: tier === 'ACTIVE' && rawSubscription === 'pending',
-    }
+    return normalizeSubscription(parsed as User)
   } catch {
     return null
   }
@@ -262,6 +258,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener('auth:unauthorized', onUnauthorized)
     return () => window.removeEventListener('auth:unauthorized', onUnauthorized)
   }, [logout])
+
+  // 만료 시점에는 네트워크 응답을 기다리지 않고 화면과 저장된 권한을 갱신한다.
+  useEffect(() => {
+    if (!user || user.role === 'ADMIN' || user.subscription !== 'pro') return
+    const token = getStoredToken()
+    const expiresAt = subscriptionExpiresAt(user.subscriptionEndDate)
+    if (!token || expiresAt === undefined) return
+    let timer: number | undefined
+    const checkExpiry = () => {
+      window.clearTimeout(timer)
+      if (currentUser.current !== user || getStoredToken() !== token) return
+      const delay = expiresAt - Date.now()
+      if (delay > 0) {
+        // 긴 구독은 브라우저 타이머의 32비트 지연 한도를 넘지 않게 나눈다.
+        timer = window.setTimeout(checkExpiry, Math.min(delay, 2_147_483_647))
+        return
+      }
+      saveUser(normalizeSubscription(user))
+      if (!document.hidden) void refreshUser()
+    }
+    checkExpiry()
+    // 절전 중 정지된 타이머는 앱 복귀 즉시 다시 확인한다.
+    document.addEventListener('visibilitychange', checkExpiry)
+    window.addEventListener('pageshow', checkExpiry)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', checkExpiry)
+      window.removeEventListener('pageshow', checkExpiry)
+    }
+  }, [user, refreshUser, saveUser])
 
   // Keep long-running browser/PWA sessions aligned with server-side member
   // deletion and subscription expiry. Refresh as soon as the app is resumed.

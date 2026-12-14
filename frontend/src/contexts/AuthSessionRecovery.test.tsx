@@ -98,6 +98,7 @@ describe('authentication recovery and response ownership', () => {
   })
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     localStorage.clear()
     sessionStorage.clear()
     expect(network).not.toHaveBeenCalled()
@@ -261,6 +262,59 @@ describe('authentication recovery and response ownership', () => {
       expect(account()?.name).toBe('변경된 샘플 이름')
       expect(saved.name).toBe('변경된 샘플 이름')
     }
+  })
+
+  it.each(['PRO', 'PENDING'] as const)('ends %s access at KST midnight even when refresh fails', async subscription => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-14T14:59:59.999Z'))
+    vi.mocked(fetchCurrentUser).mockResolvedValueOnce(serverUser({
+      subscription, subscriptionEndDate: '2026-12-14',
+      requestedSubscriptionPlan: subscription === 'PENDING' ? 'SIX_MONTHS' : null,
+    })).mockRejectedValueOnce(new Error('fixture offline'))
+    await act(async () => { renderSession() })
+    expect(screen.getByText('샘플 유료 화면')).toBeTruthy()
+    expect(account()?.subscription).toBe('pro')
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+
+    const expected = subscription === 'PENDING'
+      ? { subscription: 'pending', subscriptionExpired: false, requestedSubscriptionPlan: 'SIX_MONTHS' }
+      : { subscription: 'free', subscriptionExpired: true }
+    expect(account()).toMatchObject({ ...expected, subscriptionRenewalPending: false })
+    expect(JSON.parse(localStorage.getItem('bitman_auth_user') || '{}')).toMatchObject(expected)
+    expect(screen.queryByText('샘플 유료 화면')).toBeNull()
+    expect(screen.getByText('샘플 구독 화면')).toBeTruthy()
+    expect(fetchCurrentUser).toHaveBeenCalledTimes(2)
+    expect(localStorage.getItem('bitman_token')).toBe(tokenA)
+  })
+
+  it('rechecks an elapsed expiry on tab resume while the server read is pending', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-14T14:59:00Z'))
+    const read = deferred<UserDto>()
+    vi.mocked(fetchCurrentUser).mockResolvedValueOnce(serverUser({ subscriptionEndDate: '2026-12-14' }))
+      .mockReturnValueOnce(read.promise)
+    await act(async () => { renderSession() })
+    vi.setSystemTime(new Date('2026-12-14T15:10:00Z'))
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(account()?.subscriptionExpired).toBe(true)
+    expect(screen.queryByText('샘플 유료 화면')).toBeNull()
+    expect(fetchCurrentUser).toHaveBeenCalledTimes(2)
+    await act(async () => { read.resolve(serverUser()); await read.promise })
+    expect(account()).toMatchObject({ subscription: 'pro', subscriptionExpired: false })
+  })
+
+  it('cancels the old expiry timer when a longer subscription is approved', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-14T14:59:59Z'))
+    vi.mocked(fetchCurrentUser).mockResolvedValueOnce(serverUser({ subscriptionEndDate: '2026-12-14' }))
+      .mockResolvedValueOnce(serverUser({ subscriptionPlan: 'SIX_MONTHS', subscriptionEndDate: '2027-06-14' }))
+    await act(async () => { renderSession() })
+    await act(async () => { await auth.refreshUser() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(account()).toMatchObject({ subscription: 'pro', subscriptionEndDate: '2027-06-14' })
+    expect(screen.getByText('샘플 유료 화면')).toBeTruthy()
+    expect(fetchCurrentUser).toHaveBeenCalledTimes(2)
   })
 
   it('shares an in-flight user refresh between a button and resumed-tab reconciliation', async () => {

@@ -59,6 +59,24 @@ class MemberExpiryNoticeServiceTest {
     }
 
     @Test
+    void oneFailedDeliveryDoesNotBlockOtherMembersOrRepeatSuccessfulNotices() {
+        User first = member("111", TODAY.plusDays(3));
+        User failed = member("222", TODAY.plusDays(1));
+        User last = member("333", TODAY.plusDays(1));
+        last.setSubscriptionPlan(com.bitman.justbuy.entity.SubscriptionPlan.SIX_MONTHS);
+        candidates(first, failed, last);
+        MemberExpiryNoticeService svc = service();
+        when(notifier.sendToMember(eq("222"), anyString())).thenThrow(new IllegalStateException("offline")).thenReturn(true);
+        assertThat(svc.run(TODAY)).containsEntry("D-3", 1).containsEntry("D-1", 1);
+        assertThat(failed.getExpiryNoticeFor()).isNull();
+        assertThat(svc.run(TODAY)).containsEntry("D-3", 0).containsEntry("D-1", 1);
+        verify(notifier, times(1)).sendToMember(eq("111"), anyString());
+        verify(notifier, times(2)).sendToMember(eq("222"), anyString());
+        verify(notifier, times(1)).sendToMember(eq("333"), org.mockito.ArgumentMatchers.argThat(text ->
+            !text.contains("월간") && text.contains("2026-09-04 당일까지")));
+    }
+
+    @Test
     void doesNotSendTwiceForTheSameStage() {
         User user = member("111", TODAY.plusDays(3));
         candidates(user);

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor, cleanup } from '@testing-library/react'
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
+import { act, render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react'
+import { Link, MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import SubscribedRoute from '../components/guards/SubscribedRoute'
 import SubscriptionGateWatcher from '../components/guards/SubscriptionGateWatcher'
 import { notifySubscriptionGate } from '../api/subscriptionGate'
@@ -60,7 +60,8 @@ function renderApp(initialPath = '/') {
       <SubscriptionGateWatcher />
       <Routes>
         <Route path="/" element={<SubscribedRoute><div>유료 화면</div></SubscribedRoute>} />
-        <Route path="/supply" element={<SubscribedRoute><div>수급 화면</div></SubscribedRoute>} />
+        <Route path="/supply" element={<SubscribedRoute><div>수급 화면</div><Link to="/my">회원 정보</Link></SubscribedRoute>} />
+        <Route path="/my" element={<div>내 정보 화면</div>} />
         <Route path="/subscribe" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
@@ -166,6 +167,21 @@ describe('만료 회원 → 재구독 페이지', () => {
     renderApp('/supply')
 
     expect(screen.getByText('수급 화면')).toBeTruthy()
+  })
+
+  it('여러 만료 신호는 한 번만 갱신하고 응답 대기 중 직접 이동한 화면을 유지한다', async () => {
+    currentUser = { ...lapsedMember, subscription: 'pro', subscriptionEndDate: nextWeek() }
+    let finish!: () => void
+    const refresh = new Promise<void>(resolve => { finish = resolve })
+    refreshUser.mockReturnValueOnce(refresh)
+    renderApp('/supply')
+    notifySubscriptionGate(403, JSON.stringify({ code: 'SUBSCRIPTION_EXPIRED' }))
+    notifySubscriptionGate(403, JSON.stringify({ code: 'SUBSCRIPTION_EXPIRED' }))
+    expect(refreshUser).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByText('회원 정보'))
+    await act(async () => { finish(); await refresh })
+    expect(screen.getByText('내 정보 화면')).toBeTruthy()
+    expect(screen.queryByTestId('path')).toBeNull()
   })
 
   it('관리자는 구독 403 이 와도 이동시키지 않는다', async () => {

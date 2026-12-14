@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261214-screening-r42'
+const CACHE_NAME = 'bitman-v20261214-subscriptions-r43'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',

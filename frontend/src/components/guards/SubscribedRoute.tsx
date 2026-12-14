@@ -49,7 +49,11 @@ export default function SubscribedRoute({ children }: { children: ReactNode }) {
     return (
       <Navigate
         to={postAuthPath(location.search, false, isExpired, user.subscriptionPlan)}
-        state={{ message, from: location.pathname, renewal: isExpired }}
+        state={{
+          message, from: location.pathname, renewal: isExpired,
+          expiredEndDate: isExpired && !new URLSearchParams(location.search).has('plan')
+            ? user.subscriptionEndDate : undefined,
+        }}
         replace
       />
     )

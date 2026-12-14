@@ -402,6 +402,74 @@ describe('admin subscription operations', () => {
     vi.useRealTimers()
   })
 
+  it('prioritizes pending requests then recorded applications by time, except when sorting by expiry', async () => {
+    const renewal = pendingMember({ name: '하늘', subscriptionEndDate: '2026-10-18', subscriptionRequestedAt: '2026-10-10T14:33:00Z' })
+    const first = member('first', {
+      name: '가람', subscription: 'PENDING', subscriptionEndDate: null, subscriptionApprovedAt: null,
+      subscriptionRequestedAt: '2026-10-10T23:22:00',
+    })
+    const latest = member('latest', {
+      name: '지우', subscriptionRequestedAt: null, lastSubscriptionRequestedAt: '2026-10-10T23:49:00',
+      subscriptionApprovedAt: '2026-10-10T23:50:00',
+    })
+    const older = member('older', {
+      name: '나래', createdAt: '2026-09-01T12:00:00', subscriptionRequestedAt: null, lastSubscriptionRequestedAt: '2026-09-11T10:20:00',
+      subscriptionApprovedAt: '2026-09-11T10:30:00', subscriptionEndDate: '2026-10-11',
+    })
+    const legacy = member('legacy', {
+      name: '가온', subscriptionRequestedAt: null, lastSubscriptionRequestedAt: null,
+      createdAt: '2026-10-10T23:55:00', subscriptionApprovedAt: '2026-10-10T23:59:00',
+    })
+    vi.mocked(fetchAllUsers).mockResolvedValue([legacy, first, renewal, older, latest])
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([first, renewal])
+    render(<MemoryRouter initialEntries={['/admin?view=subscriptions']}><AdminPage /></MemoryRouter>)
+
+    const filters = within(await screen.findByRole('group', { name: '회원 상태' }))
+    const emails = () => within(screen.getByRole('table')).getAllByText(/@example\.invalid$/).map(node => node.textContent)
+    expect(emails()).toEqual([renewal.email, first.email, latest.email, older.email, legacy.email])
+    expect(screen.getByText(renewal.email).closest('tr')?.textContent).toMatch(/(?:11|23):33/)
+    expect(screen.getByText(latest.email).closest('tr')?.textContent).toMatch(/(?:11|23):49/)
+
+    fireEvent.click(filters.getByText('승인 대기 2'))
+    expect(emails()).toEqual([renewal.email, first.email])
+    fireEvent.click(filters.getByText('7일 이내 만료 2'))
+    expect(emails()).toEqual([older.email, renewal.email])
+  })
+
+  it('shows new applications when returning to the tab and freezes the list while confirming a payment', async () => {
+    render(<MemoryRouter initialEntries={['/admin?view=subscriptions']}><AdminPage /></MemoryRouter>)
+    await screen.findByText(request.email)
+    const next = member('next', {
+      subscription: 'PENDING', subscriptionRequestedAt: '2026-10-11T00:00:37', subscriptionEndDate: null,
+    })
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([request, next])
+    fireEvent.focus(window)
+    await screen.findByText(next.email)
+    const table = within(screen.getByRole('table'))
+    expect(table.getAllByText(/@example[.]invalid$/)[0].textContent).toBe(next.email)
+    fireEvent.click(table.getAllByRole('button', { name: '입금 확인' })[0])
+    const requests = vi.mocked(fetchPendingSubscriptions).mock.calls.length
+    fireEvent.focus(window)
+    expect(fetchPendingSubscriptions).toHaveBeenCalledTimes(requests)
+    expect(approveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('breaks matching application times by Korean name and then member ID', async () => {
+    const sameTime = { subscriptionRequestedAt: null, lastSubscriptionRequestedAt: '2026-10-01T10:00:00' }
+    const users = [
+      member('a', { ...sameTime, name: '하늘' }),
+      member('c', { ...sameTime, name: '가람' }),
+      member('b', { ...sameTime, name: '가람' }),
+    ]
+    vi.mocked(fetchAllUsers).mockResolvedValue(users)
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([])
+    render(<MemoryRouter initialEntries={['/admin?view=subscriptions']}><AdminPage /></MemoryRouter>)
+
+    const table = within(await screen.findByRole('table'))
+    expect(table.getAllByText(/@example\.invalid$/).map(node => node.textContent))
+      .toEqual(['b@example.invalid', 'c@example.invalid', 'a@example.invalid'])
+  })
+
   it('separates seven-day access, subscription history and pending deposits without counting staff', async () => {
     const first = member('First', {
       subscription: 'PENDING', subscriptionEndDate: null, subscriptionApprovedAt: null,

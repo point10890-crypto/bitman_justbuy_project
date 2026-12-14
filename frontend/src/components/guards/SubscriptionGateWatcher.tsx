@@ -27,13 +27,14 @@ export default function SubscriptionGateWatcher() {
   const { user, refreshUser } = useAuth()
 
   useEffect(() => {
+    if (!user || user.role === 'ADMIN') return
+    let current = true
+    let redirecting = false
     const onSubscriptionRequired = (event: Event) => {
       const detail = (event as CustomEvent<SubscriptionRequiredDetail>).detail || {}
 
-      // 관리자는 구독과 무관하게 이용하므로 이동시키지 않는다 (오작동 방지).
-      if (user?.role === 'ADMIN') return
-      // 이미 구독 관련 화면이면 그대로 둔다.
-      if (location.pathname === SUBSCRIBE_PATH || location.pathname === '/my') return
+      if (redirecting || location.pathname === SUBSCRIBE_PATH || location.pathname === '/my') return
+      redirecting = true
 
       const expired = detail.code === 'SUBSCRIPTION_EXPIRED'
       const pending = detail.code === 'SUBSCRIPTION_PENDING'
@@ -49,6 +50,8 @@ export default function SubscriptionGateWatcher() {
       void Promise.resolve(refreshUser())
         .catch(() => { /* 갱신 실패는 무시 — 아래 이동이 더 중요하다 */ })
         .finally(() => {
+          // 갱신 도중 로그아웃하거나 다른 경로로 이동했다면 이전 요청을 무시한다.
+          if (!current) return
           navigate(target, {
             replace: true,
             state: {
@@ -56,6 +59,7 @@ export default function SubscriptionGateWatcher() {
                 || (expired ? '이용권이 만료되었습니다. 재구독 신청을 해주세요.' : undefined),
               renewal,
               renewalPending: pending,
+              expiredEndDate: expired && !params.has('plan') ? user.subscriptionEndDate : undefined,
               from: location.pathname,
             },
           })
@@ -63,8 +67,11 @@ export default function SubscriptionGateWatcher() {
     }
 
     window.addEventListener('subscription:required', onSubscriptionRequired)
-    return () => window.removeEventListener('subscription:required', onSubscriptionRequired)
-  }, [navigate, location.pathname, location.search, refreshUser, user?.role])
+    return () => {
+      current = false
+      window.removeEventListener('subscription:required', onSubscriptionRequired)
+    }
+  }, [navigate, location.pathname, location.search, refreshUser, user?.id, user?.role, user?.subscriptionEndDate])
 
   return null
 }

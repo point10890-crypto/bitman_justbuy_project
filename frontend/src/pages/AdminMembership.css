@@ -168,3 +168,10 @@
   .admin-page .admin-table .admin-row-actions::before { display: none; }
   .admin-page .admin-toolbar input { font-size: 16px; }
 }
+
+.admin-subscription-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}

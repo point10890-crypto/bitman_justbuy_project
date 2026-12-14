@@ -8,7 +8,7 @@ import './MyPage.css'
 import { getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
 import { SubscriptionPaymentDetails } from '../components/app/SubscriptionPaymentDetails'
 import { SubscriptionExpiredNotice } from '../components/app/SubscriptionExpiredNotice'
-import { daysUntilSubscriptionEnd, memberTierOf, todayKst } from '../lib/memberTier'
+import { daysUntilSubscriptionEnd, memberTierOf, subscriptionExpiresAt, todayKst } from '../lib/memberTier'
 import { canUpgradeToSixMonths, isSixMonthUpgradePending } from '../lib/subscriptionUpgrade'
 import { SubscriptionUpgradeDetails } from '../components/app/SubscriptionUpgradeDetails'
 
@@ -50,12 +50,15 @@ export default function MyPage() {
 
   useEffect(() => {
     const updateToday = () => setToday(todayKst())
-    const nextMidnight = Date.parse(`${today}T24:00:00+09:00`)
+    const nextMidnight = subscriptionExpiresAt(today)
+    if (nextMidnight === undefined) return
     const timer = window.setTimeout(updateToday, Math.max(0, nextMidnight - Date.now()))
     window.addEventListener('focus', updateToday)
+    document.addEventListener('visibilitychange', updateToday)
     return () => {
       window.clearTimeout(timer)
       window.removeEventListener('focus', updateToday)
+      document.removeEventListener('visibilitychange', updateToday)
     }
   }, [today])
 

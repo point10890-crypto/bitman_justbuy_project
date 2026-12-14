@@ -65,7 +65,6 @@ class SubscriptionStatsAndGuardTest {
         when(userRepository.count()).thenReturn((long) all.size());
         when(userRepository.findBySubscription(SubscriptionStatus.PENDING)).thenReturn(List.of(renewing));
         when(userRepository.findBySubscription(SubscriptionStatus.FREE)).thenReturn(List.of(newcomer));
-        when(userRepository.countExpiringBetween(any(), any())).thenReturn(0L);
         when(userRepository.countCreatedSince(any())).thenReturn(0L);
 
         Map<String, Object> stats = service.getSubscriptionStats();
@@ -78,6 +77,28 @@ class SubscriptionStatsAndGuardTest {
         assertThat(pro + pending + free)
             .as("every member must be counted in exactly one bucket")
             .isEqualTo(total);
+    }
+
+    @Test
+    void upcomingExpirationsIncludeActiveRenewalsAndMatchTheDisplayedList() {
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+        User admin = member("admin@example.com", SubscriptionStatus.PRO, today);
+        admin.setRole(Role.ADMIN);
+        User lastDay = member("today@example.com", SubscriptionStatus.PRO, today);
+        User renewal = member("renew@example.com", SubscriptionStatus.PENDING, today.plusDays(7));
+        User expired = member("expired@example.com", SubscriptionStatus.PENDING, today.minusDays(1));
+        when(userRepository.findAll()).thenReturn(List.of(admin, renewal, lastDay, expired,
+            member("month@example.com", SubscriptionStatus.PRO, today.plusDays(30)),
+            member("later@example.com", SubscriptionStatus.PRO, today.plusDays(31)),
+            member("unused@example.com", SubscriptionStatus.FREE, today),
+            member("unlimited@example.com", SubscriptionStatus.PRO, null)));
+
+        var stats = service.getSubscriptionStats();
+        assertThat(stats).containsEntry("expiringThisWeek", 2L).containsEntry("expiringThisMonth", 3L);
+        assertThat(stats.get("expiringSoonList")).isEqualTo(List.of(
+            com.bitman.justbuy.dto.UserDto.from(lastDay), com.bitman.justbuy.dto.UserDto.from(renewal)));
+        assertThat(service.isActivePro(expired)).isFalse();
+        assertThat(expired.getSubscription()).isEqualTo(SubscriptionStatus.PENDING);
     }
 
     @Test

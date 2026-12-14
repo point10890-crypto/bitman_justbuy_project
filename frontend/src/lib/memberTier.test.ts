@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { isSubscriptionExpired, memberTierOf, type MemberInput } from './memberTier'
+import { describe, it, expect, vi } from 'vitest'
+import { isSubscriptionExpired, memberTierOf, todayKst, type MemberInput } from './memberTier'
 
 /**
  * 회원 티어는 백엔드 SubscriptionService.tierOf 와 같은 답을 내야 한다.
@@ -36,6 +36,32 @@ describe('isSubscriptionExpired', () => {
 })
 
 describe('memberTierOf', () => {
+  it('changes both paid and renewal access at exactly the next Korean midnight', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-31T14:59:59.999Z'))
+      const paid = member({ subscription: 'pro', subscriptionEndDate: '2026-12-31' })
+      const waiting = { ...paid, subscriptionRenewalPending: true }
+      expect(todayKst()).toBe('2026-12-31')
+      expect(memberTierOf(paid)).toBe('ACTIVE')
+      expect(memberTierOf(waiting)).toBe('ACTIVE')
+      vi.advanceTimersByTime(1)
+      expect(todayKst()).toBe('2027-01-01')
+      expect(memberTierOf(paid)).toBe('EXPIRED')
+      expect(memberTierOf(waiting)).toBe('PENDING')
+      expect(memberTierOf({ ...paid, role: 'ADMIN' })).toBe('ACTIVE')
+      expect(memberTierOf(member({ subscription: 'PRO' }))).toBe('ACTIVE')
+      expect(memberTierOf(member())).toBe('NONE')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['', '2099-02-29', 'invalid'])('never treats an invalid expiry %s as unlimited access', subscriptionEndDate => {
+    expect(memberTierOf(member({ subscription: 'PRO', subscriptionEndDate }))).toBe('EXPIRED')
+    expect(memberTierOf(member({ subscription: 'PENDING', subscriptionEndDate }))).toBe('PENDING')
+  })
+
   it('treats an admin as always active', () => {
     expect(memberTierOf(member({ role: 'ADMIN', subscription: 'FREE' }))).toBe('ACTIVE')
   })

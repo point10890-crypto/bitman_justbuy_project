@@ -15,16 +15,15 @@ export interface MemberInput {
   subscription: string
   subscriptionEndDate?: string | null
   subscriptionApprovedAt?: string | null
+  subscriptionRenewalPending?: boolean
 }
 
-/** 오늘(KST) 날짜 키. 백엔드가 KST 기준으로 만료를 판정하므로 맞춘다. */
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000
+const DAY_MS = 86_400_000
+
+/** 한국 표준시 날짜를 기기 언어와 무관하게 YYYY-MM-DD로 반환한다. */
 export function todayKst(): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date())
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10)
 }
 
 export function parseCalendarDate(value?: string | null): Date | undefined {
@@ -39,15 +38,20 @@ export function daysUntilSubscriptionEnd(endDate?: string | null, today = todayK
   const end = parseCalendarDate(endDate)
   const start = parseCalendarDate(today)
   if (!end || !start) return undefined
-  return (end.getTime() - start.getTime()) / 86_400_000
+  return (end.getTime() - start.getTime()) / DAY_MS
 }
 
-/**
- * 종료일이 지났는지. 종료일 당일은 아직 유효하다(백엔드와 동일).
- */
+/** 만료일 다음 날 한국 시각 00:00. 종료일이 없는 PRO는 무기한이다. */
+export function subscriptionExpiresAt(endDate?: string | null): number | undefined {
+  const end = parseCalendarDate(endDate)
+  return end && end.getTime() + DAY_MS - KST_OFFSET_MS
+}
+
 export function isSubscriptionExpired(endDate?: string | null): boolean {
-  if (!endDate) return false
-  return todayKst() > endDate.slice(0, 10)
+  if (endDate == null) return false
+  const expiresAt = subscriptionExpiresAt(endDate)
+  // 날짜 형식이 깨진 캐시를 무기한 이용권으로 처리하지 않는다.
+  return expiresAt === undefined || Date.now() >= expiresAt
 }
 
 /**
@@ -57,13 +61,14 @@ export function isSubscriptionExpired(endDate?: string | null): boolean {
  * 관리자가 해제한 회원은 종료일이 오늘로 남으므로 여기서 잡힌다.
  */
 export function hasSubscriptionHistory(member: MemberInput): boolean {
-  return !!member.subscriptionApprovedAt || !!member.subscriptionEndDate
+  return !!member.subscriptionApprovedAt || member.subscriptionEndDate != null
 }
 
 export function memberTierOf(member: MemberInput): MemberTier {
   if (member.role === 'ADMIN') return 'ACTIVE'
 
-  const status = String(member.subscription || '').toLowerCase()
+  const raw = String(member.subscription || '').toLowerCase()
+  const status = raw === 'pro' && member.subscriptionRenewalPending ? 'pending' : raw
   const expired = isSubscriptionExpired(member.subscriptionEndDate)
 
   if (status === 'pro' && !expired) return 'ACTIVE'

@@ -3,6 +3,7 @@ package com.bitman.justbuy.service;
 import com.bitman.justbuy.dto.UserDto;
 import com.bitman.justbuy.dto.AuthRequest;
 import com.bitman.justbuy.controller.ApiException;
+import com.bitman.justbuy.controller.SubscriptionAccessGuard;
 import com.bitman.justbuy.entity.SubscriptionPlan;
 import com.bitman.justbuy.entity.SubscriptionStatus;
 import com.bitman.justbuy.entity.User;
@@ -27,6 +28,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.LocalDate;
@@ -115,6 +117,11 @@ class SubscriptionWriteConcurrencyTest {
         var renew = new SubscriptionService.Decision(auth.getCurrentUser(id).subscriptionRequestedAt(), SubscriptionPlan.MONTHLY, 30000);
         subscriptions.approveSubscription(id, operator, renew);
         subscriptions.revokeSubscription(id, operator);
+        assertThat(subscriptions.getAllUsers()).filteredOn(member -> id.equals(member.id())).singleElement().satisfies(member -> {
+            assertThat(member.lastSubscriptionRequestedAt()).isEqualTo(renew.requestedAt());
+            assertThat(member.subscriptionRequestedAt()).isNull();
+        });
+        assertThat(auth.getCurrentUser(id).lastSubscriptionRequestedAt()).isNull();
         var history = subscriptions.history(id);
         assertThat(history).extracting("eventType").containsExactly("REVOKED","CONFIRMED","APPLIED","REJECTED","APPLIED","CONFIRMED","APPLIED");
         assertThat(history.get(1).accessUntil()).isEqualTo(approval.subscriptionEndDate().plusMonths(1));
@@ -298,6 +305,63 @@ class SubscriptionWriteConcurrencyTest {
         assertThat(saved.getSubscriptionEndDate()).isEqualTo(LocalDate.now(KST));
         assertThat(subscriptions.isActivePro(saved)).isFalse();
         assertThat(saved.getName()).isEqualTo("Updated member");
+    }
+
+    @Test
+    void expiryJournalFailureRollsBackOnlyThatMemberAndRetryDoesNotDuplicateEvents(
+            @Autowired DataSource dataSource) throws Exception {
+        LocalDate today = LocalDate.now(KST);
+        LocalDate end = today.minusDays(1);
+        try (var connection = dataSource.getConnection(); var sql = connection.createStatement()) {
+            assertThat(connection.getMetaData().getURL()).startsWith("jdbc:h2:mem:subscription-write-concurrency");
+            for (int i = 0; i < 3; i++) saveMember(SubscriptionStatus.PRO, end);
+            var candidates = repository.findExpiredProUserIds(today);
+            assertThat(candidates).hasSize(3);
+            // Use the database's actual sweep order to force one successful commit on either side of the failure.
+            UUID failedId = candidates.get(1);
+            sql.execute("""
+                ALTER TABLE subscription_events ADD CONSTRAINT test_expiry_journal_failure
+                CHECK (event_type <> 'EXPIRED' OR member_id <> CAST('%s' AS UUID))
+                """.formatted(failedId));
+            try {
+                assertThat(subscriptions.expireSubscriptionsNow())
+                    .containsEntry("status", "partial").containsEntry("targetCount", 3)
+                    .containsEntry("expiredCount", 2).containsEntry("failedCount", 1);
+
+                assertCommittedExpiry(candidates.get(0), end);
+                assertCommittedExpiry(candidates.get(2), end);
+                var failed = repository.findById(failedId).orElseThrow();
+                assertThat(failed.getSubscription()).isEqualTo(SubscriptionStatus.PRO);
+                assertThat(failed.getSubscriptionEndDate()).isEqualTo(end);
+                assertThat(subscriptions.history(failedId)).isEmpty();
+                var guard = new SubscriptionAccessGuard(repository, subscriptions);
+                assertThatThrownBy(() -> guard.requirePro(failedId)).isInstanceOfSatisfying(ApiException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(error.getCode()).isEqualTo(SubscriptionAccessGuard.CODE_EXPIRED);
+                });
+            } finally {
+                sql.execute("ALTER TABLE subscription_events DROP CONSTRAINT test_expiry_journal_failure");
+            }
+
+            assertThat(repository.findExpiredProUserIds(today)).containsExactly(failedId);
+            assertThat(subscriptions.expireSubscriptionsNow())
+                .containsEntry("status", "ok").containsEntry("targetCount", 1)
+                .containsEntry("expiredCount", 1).containsEntry("failedCount", 0);
+            assertThat(subscriptions.expireSubscriptionsNow())
+                .containsEntry("status", "ok").containsEntry("targetCount", 0)
+                .containsEntry("expiredCount", 0).containsEntry("failedCount", 0);
+            for (UUID id : candidates) assertCommittedExpiry(id, end);
+        }
+    }
+
+    private void assertCommittedExpiry(UUID id, LocalDate end) {
+        var saved = repository.findById(id).orElseThrow();
+        assertThat(saved.getSubscription()).isEqualTo(SubscriptionStatus.FREE);
+        assertThat(saved.getSubscriptionEndDate()).isEqualTo(end);
+        assertThat(subscriptions.history(id)).singleElement().satisfies(event -> {
+            assertThat(event.eventType()).isEqualTo("EXPIRED");
+            assertThat(event.accessUntil()).isEqualTo(end);
+        });
     }
 
     @Test

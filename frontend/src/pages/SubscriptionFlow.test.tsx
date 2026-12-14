@@ -102,8 +102,10 @@ function FixtureAuthProvider({ initialUser, children }: { initialUser: FixtureUs
 }
 function LocationProbe() {
   const location = useLocation()
+  const auth = useContext(FixtureAuthContext)!
   return <>
     <output data-testid="flow-route">{location.pathname}{location.search}</output>
+    <button type="button" onClick={() => void auth.refreshUser()}>샘플 회원 정보 갱신</button>
     <Link to="/supply">샘플 유료 수급 확인</Link>
     <Link to="/my">샘플 계정 페이지</Link>
   </>
@@ -329,6 +331,21 @@ describe('subscription selection through public auth and renewal pages', () => {
     }
   })
 
+  it('updates remaining days after a sleeping tab misses Korean midnight', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-24T14:59:59Z'))
+      renderFlow('/my', activeMonthlyUser({ subscriptionEndDate: '2026-11-25' }))
+      const period = within(screen.getByRole('region', { name: '이용 기간' }))
+      expect(period.getByText('1일 남음')).toBeTruthy()
+      vi.setSystemTime(new Date('2026-11-24T16:00:00Z'))
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(period.getByText('오늘까지 이용')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('changes from today to expired at Korean midnight while My Page is open', () => {
     vi.useFakeTimers()
     try {
@@ -431,6 +448,25 @@ describe('subscription selection through public auth and renewal pages', () => {
     expect(screen.getByText('2000-01-01')).toBeTruthy()
     expect((screen.getByLabelText('입금자명') as HTMLInputElement).value).toBe('샘플입금자')
     expect(screen.getByRole('button', { name: '재구독 신청하기' })).toBeTruthy()
+    expect(applyMock).not.toHaveBeenCalled()
+  })
+
+  it('closes an automatic expiry prompt when a delayed refresh confirms an extension', async () => {
+    renderFlow('/supply', expiredUser('MONTHLY'))
+    await screen.findByRole('heading', { name: '재구독 신청' })
+    refreshMock.mockResolvedValue(activeMonthlyUser())
+    fireEvent.click(screen.getByRole('button', { name: '샘플 회원 정보 갱신' }))
+    expect(await screen.findByText('샘플 앱 홈')).toBeTruthy()
+    expect(screen.queryByText('입금 계좌')).toBeNull()
+    expect(applyMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicitly chosen plan when active access is restored', async () => {
+    renderFlow('/supply?plan=SIX_MONTHS', expiredUser('MONTHLY'))
+    await screen.findByRole('heading', { name: '재구독 신청' })
+    refreshMock.mockResolvedValue(activeMonthlyUser())
+    fireEvent.click(screen.getByRole('button', { name: '샘플 회원 정보 갱신' }))
+    expect(await screen.findByRole('heading', { name: '6개월 이용권 업그레이드' })).toBeTruthy()
     expect(applyMock).not.toHaveBeenCalled()
   })
 

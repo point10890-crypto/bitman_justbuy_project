@@ -16,7 +16,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -49,10 +53,30 @@ public class SubscriptionService {
                 return thread;
             }, new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
+    private final TransactionOperations memberTransactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public SubscriptionService(UserRepository userRepository,
                                PasswordEncoder passwordEncoder,
                                org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider,
-                               SubscriptionEventRepository events) {
+                               SubscriptionEventRepository events,
+                               PlatformTransactionManager manager) {
+        this(userRepository, passwordEncoder, telegramNotifierProvider, events, new TransactionTemplate(manager));
+    }
+
+    SubscriptionService(UserRepository userRepository,
+                        PasswordEncoder passwordEncoder,
+                        org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider,
+                        SubscriptionEventRepository events) {
+        this(userRepository, passwordEncoder, telegramNotifierProvider, events, TransactionOperations.withoutTransaction());
+    }
+
+    private SubscriptionService(UserRepository userRepository,
+                               PasswordEncoder passwordEncoder,
+                               org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider,
+                               SubscriptionEventRepository events,
+                               TransactionOperations memberTransactions) {
+        this.memberTransactions = memberTransactions;
         this.events = events;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
@@ -395,9 +419,13 @@ public class SubscriptionService {
     }
 
     public List<UserDto> getAllUsers() {
+        // 승인·반려로 초기화한 현재 신청과 처리 이력의 시각을 구분한다.
+        Map<UUID, LocalDateTime> lastRequests = new java.util.HashMap<>();
+        events.lastRequests().forEach(row -> lastRequests.put(row.getMemberId(), row.getRequestedAt()));
         return userRepository.findAll()
             .stream()
-            .map(UserDto::from)
+            .map(user -> UserDto.forAdminList(user, user.getSubscriptionRequestedAt() != null
+                ? user.getSubscriptionRequestedAt() : lastRequests.get(user.getId())))
             .toList();
     }
 
@@ -546,11 +574,6 @@ public class SubscriptionService {
         long totalUsers   = allUsers.size();
         long freeCount    = totalUsers - proCount - pendingCount;
 
-        // 이번 주(7일 이내) 만료 예정
-        long expiringThisWeek = userRepository.countExpiringBetween(today, today.plusDays(7));
-        // 이번 달(30일 이내) 만료 예정
-        long expiringThisMonth = userRepository.countExpiringBetween(today, today.plusDays(30));
-
         // 최근 7일 신규 가입
         long newUsersThisWeek = userRepository.countCreatedSince(
             today.minusDays(7).atStartOfDay());
@@ -558,22 +581,20 @@ public class SubscriptionService {
         long newUsersThisMonth = userRepository.countCreatedSince(
             today.minusDays(30).atStartOfDay());
 
-        // 만료 임박 유저 목록 (7일 이내, 상세)
-        List<UserDto> expiringSoon = allUsers
-            .stream()
-            .filter(this::isActivePro)
-            .filter(u -> u.getSubscriptionEndDate() != null
-                && !u.getSubscriptionEndDate().isBefore(today)
-                && !u.getSubscriptionEndDate().isAfter(today.plusDays(7)))
-            .sorted(java.util.Comparator.comparing(u -> u.getSubscriptionEndDate()))
-            .map(UserDto::from)
-            .toList();
-
-        // freeCount 는 "한 번도 구독 안 함"과 "만료됨"이 섞여 있어 유도 대상 파악에 쓸 수 없다.
-        // 티어로 갈라서 각각의 모수를 준다.
         List<User> members = allUsers.stream()
             .filter(u -> u.getRole() != Role.ADMIN)
             .toList();
+        // 연장 대기 중인 유효 이용권도 포함하고, 목록과 집계는 같은 기준일을 사용한다.
+        List<User> expiringMonth = members.stream()
+            .filter(u -> isActivePro(u, today))
+            .filter(u -> u.getSubscriptionEndDate() != null && !u.getSubscriptionEndDate().isAfter(today.plusDays(30)))
+            .toList();
+        List<UserDto> expiringSoon = expiringMonth.stream()
+            .filter(u -> !u.getSubscriptionEndDate().isAfter(today.plusDays(7)))
+            .sorted(Comparator.comparing(User::getSubscriptionEndDate))
+            .map(UserDto::from)
+            .toList();
+
         long neverSubscribedCount = members.stream().filter(u -> tierOf(u) == MemberTier.NONE).count();
         long expiredCount = members.stream().filter(u -> tierOf(u) == MemberTier.EXPIRED).count();
         long convertibleCount = neverSubscribedCount + expiredCount;
@@ -586,8 +607,8 @@ public class SubscriptionService {
         stats.put("neverSubscribedCount", neverSubscribedCount);
         stats.put("expiredCount", expiredCount);
         stats.put("convertibleCount", convertibleCount);
-        stats.put("expiringThisWeek", expiringThisWeek);
-        stats.put("expiringThisMonth", expiringThisMonth);
+        stats.put("expiringThisWeek", (long) expiringSoon.size());
+        stats.put("expiringThisMonth", (long) expiringMonth.size());
         stats.put("newUsersThisWeek", newUsersThisWeek);
         stats.put("newUsersThisMonth", newUsersThisMonth);
         stats.put("expiringSoonList", expiringSoon);
@@ -597,13 +618,9 @@ public class SubscriptionService {
 
     // ─── 구독 만료 자동 처리 ───
 
-    /**
-     * 매일 자정(KST) 만료된 PRO 유저를 FREE로 자동 전환.
-     * Scheduler가 비활성화된 환경(Render 무료 티어)에서도 항상 실행되도록
-     * PrecomputeScheduler와 별개로 항상 활성화.
-     */
-    @Scheduled(cron = "0 0 0 * * *", zone = "Asia/Seoul")
-    @Transactional
+    /** 자정에 만료 처리하고, 점검·저장 실패로 남은 대상은 매시 정각에 재확인한다. */
+    @Scheduled(cron = "0 0 * * * *", zone = "Asia/Seoul")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void expireSubscriptions() {
         try {
             expireExpiredProUsers(LocalDate.now(KST));
@@ -612,9 +629,22 @@ public class SubscriptionService {
         }
     }
 
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Map<String, Object> expireSubscriptionsNow() {
         return expireExpiredProUsers(LocalDate.now(KST));
+    }
+
+    private boolean expireMember(UUID userId, LocalDate today) {
+        User user = userRepository.findByIdForUpdate(userId).orElse(null);
+        if (user == null || user.getRole() == Role.ADMIN || user.getSubscription() != SubscriptionStatus.PRO
+                || user.getSubscriptionEndDate() == null || !user.getSubscriptionEndDate().isBefore(today)) {
+            return false;
+        }
+        // 종료일과 승인일은 재구독 이력으로 남긴다. 상태와 이력은 함께 커밋한다.
+        user.setSubscription(SubscriptionStatus.FREE);
+        userRepository.save(user);
+        journal(user, null, Action.EXPIRED, user.getSubscriptionPlan(), false, null);
+        return true;
     }
 
     private Map<String, Object> expireExpiredProUsers(LocalDate today) {
@@ -634,23 +664,8 @@ public class SubscriptionService {
         int failed = 0;
         for (UUID userId : expired) {
             try {
-                User user = userRepository.findByIdForUpdate(userId).orElse(null);
-                if (user == null) continue;
-                if (user.getRole() == Role.ADMIN) {
-                    log.warn("[Subscription] 관리자 계정은 만료 처리에서 제외: userId={}", user.getId());
-                    continue;
-                }
-                if (user.getSubscription() != SubscriptionStatus.PRO
-                        || user.getSubscriptionEndDate() == null
-                        || !user.getSubscriptionEndDate().isBefore(today)) continue;
-                user.setSubscription(SubscriptionStatus.FREE);
-                // 종료일/승인일은 남긴다. 지우면 "구독한 적 있는데 만료된 회원"과
-                // "구독한 적 없는 회원"을 구분할 수 없어 재구독 안내를 못 한다.
-                // 접근 권한은 subscription 상태(FREE)가 막으므로 남겨도 안전하다.
-                userRepository.save(user);
-                journal(user, null, Action.EXPIRED, user.getSubscriptionPlan(), false, null);
-                log.info("[Subscription] 만료 처리: userId={}, 종료일={}", user.getId(), user.getSubscriptionEndDate());
-                ok++;
+                // 월말 등 대량 만료 시에도 회원 한 명의 이력 저장 실패가 다른 회원에게 전파되지 않는다.
+                if (Boolean.TRUE.equals(memberTransactions.execute(status -> expireMember(userId, today)))) ok++;
             } catch (Exception e) {
                 // 단일 유저 실패가 전체 배치를 중단시키지 않도록 격리
                 failed++;
@@ -732,11 +747,14 @@ public class SubscriptionService {
 
     /**
      * 유저가 현재 유효한 PRO 구독 상태인지 확인.
-     * subscriptionEndDate가 오늘 이후여야 PRO로 인정.
+     * 한국 시간 기준 종료일 당일까지 이용 가능하며, PRO의 종료일이 없으면 무기한이다.
      */
     public boolean isActivePro(User user) {
+        return isActivePro(user, LocalDate.now(KST));
+    }
+
+    private boolean isActivePro(User user, LocalDate today) {
         if (user.getRole() == Role.ADMIN) return true;
-        LocalDate today = LocalDate.now(KST);
         if (user.getSubscription() == SubscriptionStatus.PRO) {
             return hasProAccessWindow(user, today);
         }

@@ -45,10 +45,6 @@ public interface UserRepository extends JpaRepository<User, UUID> {
          + "AND u.subscriptionEndDate < :today ORDER BY u.id")
     List<UUID> findExpiredProUserIds(@Param("today") LocalDate today);
 
-    /** 특정 기간 내 만료 예정인 PRO 유저 수 */
-    @Query("SELECT COUNT(u) FROM User u WHERE u.subscription = 'PRO' AND u.subscriptionEndDate BETWEEN :from AND :to")
-    long countExpiringBetween(@Param("from") LocalDate from, @Param("to") LocalDate to);
-
     /**
      * 만료 예고 대상 — 지정한 종료일들을 가진 활성 PRO 회원 중 텔레그램을 연결한 사람.
      * 관리자는 만료 개념이 없으므로 제외한다.

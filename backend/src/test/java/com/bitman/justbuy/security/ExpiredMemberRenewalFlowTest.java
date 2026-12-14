@@ -108,6 +108,24 @@ class ExpiredMemberRenewalFlowTest {
     }
 
     @Test
+    void accessIncludesTheLastKoreanDayButAnExpiredRenewalStillAwaitsApproval() throws Exception {
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+        LocalDateTime approved = today.minusMonths(1).atStartOfDay();
+        for (var status : new SubscriptionStatus[] {SubscriptionStatus.PRO, SubscriptionStatus.PENDING}) {
+            User lastDay = save("last-day", status, today, approved);
+            mockMvc.perform(get(GUARDED_ENDPOINT).header("Authorization", "Bearer " + tokenFor(lastDay)))
+                .andExpect(status().isOk());
+        }
+        User awaiting = save("awaiting", SubscriptionStatus.PENDING, today.minusDays(1), approved);
+        mockMvc.perform(get(GUARDED_ENDPOINT).header("Authorization", "Bearer " + tokenFor(awaiting)))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("SUBSCRIPTION_PENDING"));
+        User unlimited = save("unlimited", SubscriptionStatus.PRO, null, approved);
+        mockMvc.perform(get(GUARDED_ENDPOINT).header("Authorization", "Bearer " + tokenFor(unlimited)))
+            .andExpect(status().isOk());
+    }
+
+    @Test
     void activeMemberIsNotSentToTheRenewalPage() throws Exception {
         User active = save("active", SubscriptionStatus.PRO,
             LocalDate.now().plusDays(10), LocalDateTime.now().minusDays(20));

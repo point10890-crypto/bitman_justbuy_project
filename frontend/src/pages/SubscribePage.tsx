@@ -87,7 +87,7 @@ export default function SubscribePage() {
   const [catalogAttempt, setCatalogAttempt] = useState(0)
   const submitting = useRef(false)
   const copyTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const routeState = location.state as { message?: string; renewal?: boolean; renewalPending?: boolean } | null
+  const routeState = location.state as { message?: string; renewal?: boolean; renewalPending?: boolean; expiredEndDate?: string } | null
   const params = new URLSearchParams(location.search)
   const tier = user ? memberTierOf(user) : 'NONE'
   const pending = user?.subscription === 'pending' || !!user?.subscriptionRenewalPending
@@ -101,6 +101,9 @@ export default function SubscribePage() {
   const selectedPlan = catalog.find(plan => plan.id === selectedId) || getSubscriptionPlan(selectedId)
   const monthly = getSubscriptionPlan('MONTHLY')
   const activePro = tier === 'ACTIVE'
+  // 만료로 자동 이동한 뒤 서버에서 이미 연장된 기한을 받으면 재입금을 안내하지 않는다.
+  const renewedAfterRedirect = activePro && !pending && !!routeState?.expiredEndDate
+    && !!user?.subscriptionEndDate && user.subscriptionEndDate > routeState.expiredEndDate
   const unlimitedAccess = user?.role === 'ADMIN' || (activePro && !user?.subscriptionEndDate)
   const renewal = !!routeState?.renewal || !!routeState?.renewalPending || params.get('renewal') === '1' || expired
     || (activePro && params.has('plan'))
@@ -114,7 +117,7 @@ export default function SubscribePage() {
   }, [isLoading, expired, location.search, location.state, selectedId, navigate])
 
   useEffect(() => {
-    if (pending || unlimitedAccess || isLoading) return
+    if (pending || unlimitedAccess || renewedAfterRedirect || isLoading) return
     let cancelled = false
     setCatalogReady(false)
     setCatalogError('')
@@ -127,7 +130,7 @@ export default function SubscribePage() {
       if (!cancelled) setCatalogError(err instanceof Error ? err.message : '이용권 정보를 불러오지 못했습니다.')
     })
     return () => { cancelled = true }
-  }, [catalogAttempt, pending, unlimitedAccess, isLoading])
+  }, [catalogAttempt, pending, unlimitedAccess, renewedAfterRedirect, isLoading])
 
   useLayoutEffect(() => {
     if (pending || pendingSeen) document.scrollingElement?.scrollTo?.({ top: 0, behavior: 'instant' })
@@ -206,7 +209,7 @@ export default function SubscribePage() {
   }
 
   if (isLoading) return <main className="route-loading"><div /></main>
-  if (unlimitedAccess) return <Navigate to="/" replace />
+  if (unlimitedAccess || renewedAfterRedirect) return <Navigate to="/" replace />
 
   if (!pending && activePro && unchangedPeriod) {
     return (
