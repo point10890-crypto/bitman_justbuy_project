@@ -1,8 +1,10 @@
+import { SubscriptionHistory } from '../components/app/SubscriptionJournal'
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useAuth } from '../contexts/AuthContext'
+import { Link, useNavigate } from 'react-router-dom'
+import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { linkTelegram, unlinkTelegram } from '../api/conditionApi'
-import { getStoredToken } from '../contexts/AuthContext'
+import { SubscriptionApproval } from '../components/app/SubscriptionApproval'
+import './MyPage.css'
 import { getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
 import { SubscriptionPaymentDetails } from '../components/app/SubscriptionPaymentDetails'
 import { SubscriptionExpiredNotice } from '../components/app/SubscriptionExpiredNotice'
@@ -18,14 +20,6 @@ function subscriptionLabel(subscription: string, expired?: boolean, renewalPendi
   if (subscription === 'pro') return '구독중'
   if (subscription === 'pending') return '승인대기'
   return '미구독'
-}
-
-function subscriptionActionLabel(subscription: string, expired?: boolean, renewalPending?: boolean) {
-  if (renewalPending) return '승인 상태 새로고침'
-  if (subscription === 'pending') return '승인 상태 새로고침'
-  if (expired) return '재구독 신청'
-  if (subscription === 'pro' && !expired) return '구독 연장 / 관리'
-  return '구독 플랜 선택'
 }
 
 export default function MyPage() {
@@ -44,15 +38,15 @@ export default function MyPage() {
   const [savingTelegram, setSavingTelegram] = useState(false)
   const pendingPlan = user?.subscription === 'pending' || !!user?.subscriptionRenewalPending
 
+  const [lastRequest, setLastRequest] = useState<{ memberId: string, end?: string | null }>()
+  useEffect(() => {
+    if (pendingPlan && user) setLastRequest({ memberId: user.id, end: user.subscriptionEndDate })
+    else if (lastRequest && lastRequest.memberId !== user?.id) setLastRequest(undefined)
+  }, [pendingPlan, user?.id, user?.subscriptionEndDate, lastRequest?.memberId])
+
   useEffect(() => {
     setName(user?.name || '')
   }, [user?.name])
-
-  useEffect(() => {
-    if (!pendingPlan) return
-    const interval = setInterval(() => refreshUser(), 30_000)
-    return () => clearInterval(interval)
-  }, [pendingPlan, refreshUser])
 
   useEffect(() => {
     const updateToday = () => setToday(todayKst())
@@ -83,6 +77,8 @@ export default function MyPage() {
   }
   const periodWithoutDate = unlimited ? '기간 제한 없음' : user.subscriptionEndDate || tier === 'EXPIRED' ? '만료일 확인 필요'
     : pendingPlan ? '승인 후 표시' : '만료일 없음'
+  const expiresSoon = tier === 'ACTIVE' && !unlimited && !pendingPlan
+    && daysRemaining !== undefined && daysRemaining >= 0 && daysRemaining <= 7
   const canUpgrade = canUpgradeToSixMonths(user)
   const upgradePending = isSixMonthUpgradePending(user)
 
@@ -148,21 +144,24 @@ export default function MyPage() {
   }
 
   return (
-    <main className="my-page">
+    <main className="my-page member-account">
       <section className="my-profile-card">
         <div className="my-avatar">{user.name.slice(0, 1).toUpperCase()}</div>
         <div>
           <h1>{user.name}</h1>
           <p>{user.email}</p>
         </div>
-        <span className={`my-subscription-badge ${user.subscription}`}>
+        <span className={`my-subscription-badge ${pendingPlan ? 'pending' : expired ? 'expired' : user.subscription}`}>
           {subscriptionLabel(user.subscription, expired, user.subscriptionRenewalPending)}
         </span>
       </section>
 
-      <section className="my-card">
+      <section className="my-card my-membership" aria-labelledby="membership-heading">
         <div className="my-card-head">
-          <h2>구독 관리</h2>
+          <h2 id="membership-heading">구독 관리</h2>
+          {tier === 'NONE' && !pendingPlan && <p>무료 회원은 종목명과 가격을 가린 홈 화면을 먼저 둘러볼 수 있습니다.</p>}
+          {tier === 'ACTIVE' && !unlimited && !pendingPlan && <p>이용권은 자동 결제되지 않습니다. 연장 시 남은 이용 기간이 유지됩니다.</p>}
+          {pendingPlan && <p>{tier === 'ACTIVE' ? '승인 대기 중에도 기존 만료일까지 이용할 수 있습니다.' : '입금 확인 후 관리자가 승인하면 전체 분석을 이용할 수 있습니다.'}</p>}
         </div>
         <section className="my-subscription-period" aria-label="이용 기간">
           <h3>{unlimited ? '이용권 기간' : pendingPlan && endDate ? '기존 이용권 만료일' : '이용권 만료일'}</h3>
@@ -171,6 +170,15 @@ export default function MyPage() {
             {periodStatus && <span aria-live="polite">{periodStatus}</span>}
           </div>
         </section>
+        {!pendingPlan && lastRequest?.memberId === user.id && (
+          <p className="member-renewal-hint" role="status">
+            {tier === 'ACTIVE' && endDate && lastRequest.end !== endDate
+              ? `신청 처리가 끝났습니다. 새 이용권은 ${endDate}까지 유효합니다.`
+              : '신청이 종료됐습니다. 입금하셨다면 추가 송금 전에 아래 처리 내역을 확인하고 관리자에게 문의해 주세요.'}
+          </p>
+        )}
+        {expiresSoon && <p className="member-renewal-hint">이용권 만료가 가까워졌습니다. 계속 이용하려면 입금 확인에 걸리는 시간을 고려해 미리 연장을 신청하세요.</p>}
+        {pendingPlan && !unlimited && <SubscriptionApproval />}
         <details className="my-subscription-guide">
           <summary>구독 기간 안내</summary>
           <ul>
@@ -184,36 +192,32 @@ export default function MyPage() {
         {pendingPlan && !unlimited && (
           <SubscriptionPaymentDetails plan={user.requestedSubscriptionPlan} depositorName={user.depositorName} />
         )}
-        <div className="my-status-grid">
-          <div><span>상태</span><strong>{subscriptionLabel(user.subscription, expired, user.subscriptionRenewalPending)}</strong></div>
-          <div><span>입금자명</span><strong>{user.depositorName || '-'}</strong></div>
-          {!pendingPlan && <>
-            <div><span>이용 플랜</span><strong>{user.role === 'ADMIN' ? '관리자 이용권' : unlimited ? '무기한 이용권' : hasPlan ? currentPlan.label : '미선택'}</strong></div>
-            <div><span>플랜 금액</span><strong>{hasPlan && !unlimited ? `${currentPlan.price.toLocaleString('ko-KR')}원` : '-'}</strong></div>
-          </>}
-        </div>
+        {!pendingPlan && hasPlan && user.subscriptionPlan && !unlimited && (
+          <div className="my-status-grid">
+            <div><span>{expired ? '이전 플랜' : '이용 플랜'}</span><strong>{currentPlan.label}</strong></div>
+            <div><span>플랜 금액</span><strong>{currentPlan.price.toLocaleString('ko-KR')}원</strong></div>
+            <div><span>입금자명</span><strong>{user.depositorName || '-'}</strong></div>
+          </div>
+        )}
+        {unlimited && <p className="member-unlimited">{user.role === 'ADMIN' ? '관리자 이용권' : '무기한 이용권'}</p>}
         {canUpgrade && <div className="subscription-upgrade-offer">
           <SubscriptionUpgradeDetails endDate={user.subscriptionEndDate} />
           <button className="my-primary-button" type="button" onClick={() => navigate(subscribePath('SIX_MONTHS', true))}>6개월 이용권으로 업그레이드</button>
         </div>}
-        <button
-          className={`my-primary-button${canUpgrade ? ' subscription-manage-button' : ''}`}
-          type="button"
-          onClick={() => pendingPlan ? refreshUser() : unlimited ? navigate('/') : navigate(subscribePath(currentPlan.id, renewal), {
-            state: {
-              renewal,
-              renewalPending: user.subscriptionRenewalPending,
-              message: user.subscriptionRenewalPending
-                ? '기존 이용권은 유지되고 있으며, 선택한 플랜의 연장 승인을 기다리는 중입니다.'
-                : tier === 'ACTIVE'
-                ? '기존 이용 기간은 유지하면서 선택한 플랜의 이용권을 연장 신청합니다.'
-                : undefined,
-            },
-          })}
-        >
-          {unlimited ? '전체 분석으로 이동' : subscriptionActionLabel(user.subscription, expired, user.subscriptionRenewalPending)}
-        </button>
+        {!pendingPlan && (
+          <button
+            className={`my-primary-button${canUpgrade ? ' subscription-manage-button' : ''}`}
+            type="button"
+            onClick={() => unlimited ? navigate('/') : navigate(subscribePath(currentPlan.id, renewal))}
+          >
+            {unlimited ? '전체 분석으로 이동' : expired ? '재구독 신청' : tier === 'ACTIVE' ? '구독 연장 / 관리' : '구독 플랜 선택'}
+          </button>
+        )}
+        {tier === 'NONE' && !pendingPlan && <Link className="member-home-link" to="/">무료로 홈 미리보기</Link>}
+        {tier === 'ACTIVE' && !unlimited && <Link className="member-home-link" to="/">전체 분석으로 이동</Link>}
       </section>
+
+      <SubscriptionHistory key={user.id} />
 
       <section className="my-card">
         <div className="my-card-head">
@@ -258,7 +262,7 @@ export default function MyPage() {
             </button>
           </>
         )}
-        {telegramMessage && <p className="my-form-message">{telegramMessage}</p>}
+        {telegramMessage && <p className="my-form-message" role="status">{telegramMessage}</p>}
       </section>
 
       <section className="my-card">
@@ -266,7 +270,7 @@ export default function MyPage() {
           <h2>프로필</h2>
           <p>운영자가 확인할 이름 또는 닉네임입니다.</p>
         </div>
-        {profileMessage && <div className="my-message">{profileMessage}</div>}
+        {profileMessage && <div className="my-message" role="status">{profileMessage}</div>}
         <form className="my-form" onSubmit={handleProfile}>
           <label>
             <span>이름 / 닉네임</span>
@@ -279,24 +283,24 @@ export default function MyPage() {
       <section className="my-card">
         <div className="my-card-head">
           <h2>비밀번호 변경</h2>
-          <p>계정 보안을 위해 주기적으로 변경해 주세요.</p>
+          <p>영문 대소문자, 숫자, 특수문자를 포함해 12자 이상으로 설정하세요.</p>
         </div>
-        {passwordMessage && <div className="my-message">{passwordMessage}</div>}
+        {passwordMessage && <div className="my-message" role="status">{passwordMessage}</div>}
         <form className="my-form" onSubmit={handlePassword}>
           <label>
             <span>현재 비밀번호</span>
-            <input type="password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} />
+            <input type="password" autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} />
           </label>
           <label>
             <span>새 비밀번호</span>
-            <input type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} />
+            <input type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} />
           </label>
           <button type="submit" disabled={savingPassword}>{savingPassword ? '변경 중...' : '비밀번호 변경'}</button>
         </form>
       </section>
 
       <section className="my-action-list">
-        <button type="button" onClick={() => window.open(KAKAO_URL, '_blank')}>문의하기</button>
+        <button type="button" onClick={() => window.open(KAKAO_URL, '_blank', 'noopener,noreferrer')}>문의하기</button>
         <button type="button" onClick={() => { logout(); navigate('/landing', { replace: true }) }}>로그아웃</button>
       </section>
     </main>

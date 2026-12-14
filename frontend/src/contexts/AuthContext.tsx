@@ -38,7 +38,7 @@ interface AuthContextType {
   register: (name: string, email: string, password: string) => Promise<void>
   logout: () => void
   applySubscription: (depositorName: string, plan?: SubscriptionPlanId) => Promise<void>
-  refreshUser: () => Promise<void>
+  refreshUser: (options?: { requireFresh: boolean }) => Promise<void>
   updateProfile: (name: string) => Promise<void>
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>
 }
@@ -143,7 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const userWriteVersion = useRef(0)
   const currentUser = useRef(user)
   const pendingRefresh = useRef<{
-    token: string, session: number, write: number, promise: Promise<void>
+    token: string, session: number, write: number, promise: Promise<void>, fresh: boolean
   } | null>(null)
 
   const saveUser = useCallback((nextUser: User) => {
@@ -167,17 +167,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(REMEMBER_KEY)
   }, [])
 
-  const refreshUser = useCallback((): Promise<void> => {
+  const refreshUser = useCallback((options?: { requireFresh: boolean }): Promise<void> => {
+    // Background checks tolerate cached data, but a payment retry must use fresh state.
+    const result = (request: { promise: Promise<void>, fresh: boolean }) => options?.requireFresh
+      ? request.promise.then(() => {
+          if (!request.fresh) throw new Error('회원 정보를 확인할 수 없습니다.')
+        })
+      : request.promise
     const token = getStoredToken()
-    if (!token) return Promise.resolve()
+    if (!token) return options?.requireFresh ? Promise.reject(new Error('로그인이 필요합니다.')) : Promise.resolve()
     const session = sessionVersion.current
     const write = userWriteVersion.current
     const existing = pendingRefresh.current
     if (existing?.token === token && existing.session === session && existing.write === write) {
-      return existing.promise
+      return result(existing)
     }
 
-    const request = { token, session, write, promise: Promise.resolve() }
+    const request = { token, session, write, promise: Promise.resolve(), fresh: false }
     pendingRefresh.current = request
     request.promise = (async () => {
       try {
@@ -185,6 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Account writes are newer than any user lookup that started before them.
         if (isCurrentSession(session, token) && userWriteVersion.current === write) {
           saveUser(dtoToUser(dto))
+          request.fresh = true
         }
       } catch (error) {
         // Offline/5xx preserves cached authentication so a later refresh can retry.
@@ -195,7 +202,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (pendingRefresh.current === request) pendingRefresh.current = null
       }
     })()
-    return request.promise
+    return result(request)
   }, [isCurrentSession, logout, saveUser])
 
   // 앱 시작 시 저장된 토큰으로 사용자 정보 복원

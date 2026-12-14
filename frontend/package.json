@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build && node scripts/build-public.mjs",
     "check:geo": "node scripts/check-geo.mjs",
     "preview": "vite preview",
+    "preview:commerce": "node scripts/preview-commerce.mjs",
     "deploy": "npm run build && npm run deploy:pages:main && npm run deploy:pages:production",
     "deploy:pages:main": "npx wrangler@latest pages deploy dist --project-name bitman-justbuy --branch main",
     "deploy:pages:production": "npx wrangler@latest pages deploy dist --project-name bitman-justbuy --branch production",

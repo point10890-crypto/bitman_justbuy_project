@@ -1,8 +1,9 @@
+import './AccountEntry.css'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PWAInstallPrompt } from '../components/app/PWAInstallPrompt'
 import { useAuth } from '../contexts/AuthContext'
-import { authPath, formatWon, getSubscriptionPlan, postAuthPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
+import { authPath, formatWon, getSubscriptionPlan, accountEntryPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
 import { memberTierOf } from '../lib/memberTier'
 
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
@@ -25,7 +26,7 @@ export default function LoginPage() {
 
     const tier = memberTierOf(user)
     const expired = tier === 'EXPIRED'
-    navigate(user.role === 'ADMIN' ? '/' : postAuthPath(location.search, tier === 'ACTIVE', renewal || expired, user.subscriptionPlan), {
+    navigate(user.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, renewal || expired, user.subscriptionPlan), {
       replace: true,
       state: expired
         ? { message: '이용권이 만료되었습니다. 구독을 연장해 주세요.', renewal: true }
@@ -58,7 +59,7 @@ export default function LoginPage() {
       const loggedInUser = await login(email.trim().toLowerCase(), password, rememberMe)
       const tier = memberTierOf(loggedInUser)
       const expired = tier === 'EXPIRED'
-      navigate(loggedInUser.role === 'ADMIN' ? '/' : postAuthPath(location.search, tier === 'ACTIVE', renewal || expired, loggedInUser.subscriptionPlan), {
+      navigate(loggedInUser.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, renewal || expired, loggedInUser.subscriptionPlan), {
           replace: true,
           state: expired
             ? { message: '이용권이 만료되었습니다. 구독을 연장해 주세요.', renewal: true }
@@ -72,7 +73,7 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="auth-page with-public-contact">
+    <main className="auth-page account-entry">
       <section className="auth-card">
         <button className="bitman-logo-lockup auth-logo" type="button" onClick={() => navigate('/landing')}>
           <span className="bitman-logo-mark">B<i /><em /></span>
@@ -84,10 +85,10 @@ export default function LoginPage() {
 
         <div className="auth-title">
           <h1>로그인</h1>
-          <p>{selectedPlan ? `로그인 후 선택한 ${getSubscriptionPlan(selectedPlan).label} 이용권 (${formatWon(getSubscriptionPlan(selectedPlan).price)}) 신청을 이어갑니다.` : '기존 계정으로 로그인해 이용권을 확인하거나 재구독을 신청하세요.'}</p>
+          <p>{selectedPlan ? `로그인 후 선택한 ${getSubscriptionPlan(selectedPlan).label} 이용권 (${formatWon(getSubscriptionPlan(selectedPlan).price)}) 신청을 이어갑니다.` : '가입한 이메일로 로그인해 분석과 이용권 관리를 이어가세요.'}</p>
         </div>
 
-        {error && <div className="auth-error">{error}</div>}
+        {error && <div className="auth-error" role="alert">{error}</div>}
 
         <form onSubmit={handleSubmit} className="auth-form">
           <label>
@@ -125,6 +126,7 @@ export default function LoginPage() {
         <p className="auth-link-row">
           계정이 없나요? <Link to={authPath('register', selectedPlan, renewal)}>회원가입</Link>
         </p>
+        <a className="account-back" href="/guides/stock-screening">가입 전 조건검색 예시 보기</a>
         <div className="auth-install-row">
           <PWAInstallPrompt variant="compact" showWhenDismissed label="앱 설치하기" />
         </div>
@@ -133,10 +135,7 @@ export default function LoginPage() {
           <strong>카카오톡 문의</strong>
         </a>
       </section>
-      <a className="public-contact-bottom" href={KAKAO_URL} target="_blank" rel="noreferrer">
-        <span className="kakao-nav-mark">톡</span>
-        <strong>카카오톡 문의</strong>
-      </a>
+
     </main>
   )
 }

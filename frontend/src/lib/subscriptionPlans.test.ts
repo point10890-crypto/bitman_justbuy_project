@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
-  authPath, parseSubscriptionPlan, postAuthPath, subscribePath,
+  accountEntryPath, authPath, parseSubscriptionPlan, postAuthPath, subscribePath,
   subscriptionPlanFromSearch, validateSubscriptionPlans,
 } from './subscriptionPlans'
 
 describe('subscription plan selection survives account entry', () => {
+  it('opens the free preview without bypassing renewal, pending or an explicit checkout', () => {
+    expect(accountEntryPath('', 'NONE')).toBe('/')
+    expect(accountEntryPath('?plan=SIX_MONTHS', 'NONE')).toBe('/subscribe?plan=SIX_MONTHS')
+    expect(accountEntryPath('', 'PENDING')).toBe('/subscribe')
+    expect(accountEntryPath('', 'EXPIRED', false, 'SIX_MONTHS')).toBe('/subscribe?plan=SIX_MONTHS&renewal=1')
+    expect(accountEntryPath('?renewal=1', 'NONE')).toBe('/subscribe?plan=MONTHLY&renewal=1')
+  })
+
   it('defaults unknown or missing plan values to the monthly plan', () => {
     expect(parseSubscriptionPlan(null)).toBe('MONTHLY')
     expect(parseSubscriptionPlan('six_months')).toBe('MONTHLY')

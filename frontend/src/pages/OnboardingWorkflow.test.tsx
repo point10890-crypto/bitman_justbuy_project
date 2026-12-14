@@ -41,6 +41,27 @@ describe('public entry through authenticated subscription workflow', () => {
   })
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear() })
 
+  it('lets a visitor try a sample and register for the free home without a payment request', async () => {
+    render(<AuthProvider><MemoryRouter initialEntries={['/landing']}><Routes>
+      <Route path="/" element={<SubscribedRoute><p>회원 홈</p></SubscribedRoute>} />
+      <Route path="/landing" element={<PublicOnlyRoute><LandingPage /></PublicOnlyRoute>} />
+      <Route path="/register" element={<PublicOnlyRoute><RegisterPage /></PublicOnlyRoute>} />
+      <Route path="/subscribe" element={<SubscribePage />} />
+    </Routes></MemoryRouter></AuthProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: '기술적 분석' }))
+    expect(screen.getByRole('heading', { name: /20일선 돌파/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('link', { name: '무료 가입하고 둘러보기' }))
+    fireEvent.change(screen.getByLabelText('이름 / 닉네임'), { target: { value: '샘플회원' } })
+    fireEvent.change(screen.getByLabelText('이메일'), { target: { value: 'fixture@example.invalid' } })
+    for (const name of ['비밀번호', '비밀번호 확인']) {
+      fireEvent.change(screen.getByLabelText(name), { target: { value: 'FixturePassword123!' } })
+    }
+    fireEvent.click(screen.getByLabelText('전체 동의'))
+    fireEvent.click(screen.getByRole('button', { name: '무료 가입하고 미리보기' }))
+    expect(await screen.findByText('회원 홈')).toBeTruthy()
+    expect(network.mock.calls.some(([url]) => String(url).includes('/subscription/'))).toBe(false)
+  })
+
   it.each(['register', 'login', 'response-lost'])('completes %s from the open page with the chosen plan and restores pending state', async mode => {
     loseApplicationResponse = mode === 'response-lost'
     render(<AuthProvider><MemoryRouter initialEntries={['/']}><Routes>

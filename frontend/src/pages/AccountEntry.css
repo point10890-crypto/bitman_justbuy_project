@@ -1,0 +1,37 @@
+.auth-page.account-entry {
+  background: #0b1017;
+  padding: clamp(18px,5vw,52px) 14px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.account-entry .auth-card {
+  width: min(100%, 488px);
+  border: 1px solid #2b3543;
+  background: #131b26;
+  border-radius: 22px;
+  padding: clamp(19px, 4vw, 35px);
+  box-shadow: 0 16px 55px #03061044;
+}
+.account-entry .auth-title h1 { font-size: 29px; font-weight: 760; letter-spacing: -.04em; }
+.account-entry .auth-title p { color: #bbc7d6; font-weight: 470; }
+.account-entry .auth-form label > span { color: #dce4f0; font-weight: 620; }
+.account-entry .auth-form input:not([type=checkbox]) {
+  font-size: 16px;
+  font-weight: 500;
+  background: #0c121a;
+  border-radius: 10px;
+  border-color: #39465a;
+}
+.account-entry .auth-form input:focus { border-color: #f4cf56; }
+.account-entry .auth-agreement label, .account-entry .auth-check { min-height: 36px; align-items: center; cursor: pointer; }
+.account-entry .auth-form input[type=checkbox] { accent-color: #f4cf56; width: 18px; height: 18px; flex: 0 0 auto; margin: 0; padding: 0; }
+.account-entry .auth-agreement { background: #0e151f; border-color: #303e50; }
+.account-entry .auth-submit { background: #f4cf56; border: 0; color: #231c0a; border-radius: 11px; font-weight: 750; }
+.account-entry .auth-submit:hover { background: #ffdf74; }
+.account-entry .auth-link-row a, .account-notices a { color: #f4cf56; }
+.account-entry .account-back { text-align: center; display: block; color: #c3d2e3; font-size: 14px; margin-top: 16px; text-decoration: underline; text-underline-offset: 4px; }
+.account-notices { font-size: 14px; color: #bdc8d7; line-height: 1.75; }
+.account-notices summary { cursor: pointer; color: #f2d372; padding: 6px 0; }
+.account-notices p { margin-bottom: 10px; }
+.account-entry .auth-contact-button { display: inline-flex; width: 100%; justify-content: center; gap: 10px; align-items: center; text-decoration: none; min-height: 44px; color: #c4d0de; font-size: 14px; margin-top: 8px; }
+.account-entry :is(a,button,input,summary):focus-visible { outline: 2px solid #f4cf56; outline-offset: 4px; }

@@ -1,8 +1,10 @@
+import './AccountEntry.css'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PWAInstallPrompt } from '../components/app/PWAInstallPrompt'
-import { isSubscriptionExpired, useAuth } from '../contexts/AuthContext'
-import { authPath, formatWon, getSubscriptionPlan, postAuthPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
+import { memberTierOf } from '../lib/memberTier'
+import { useAuth } from '../contexts/AuthContext'
+import { authPath, formatWon, getSubscriptionPlan, accountEntryPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
 
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
 
@@ -26,8 +28,8 @@ export default function RegisterPage() {
   useEffect(() => {
     if (isLoading || !user) return
 
-    const activePro = user.subscription === 'pro' && !isSubscriptionExpired(user.subscriptionEndDate)
-    navigate(user.role === 'ADMIN' ? '/' : postAuthPath(location.search, activePro, renewal || !!user.subscriptionExpired), { replace: true })
+    const tier = memberTierOf(user)
+    navigate(user.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, renewal, user.subscriptionPlan), { replace: true })
   }, [user, isLoading, navigate, location.search, renewal])
 
   const handleSubmit = async (event: FormEvent) => {
@@ -58,7 +60,7 @@ export default function RegisterPage() {
     try {
       setLoading(true)
       await register(name.trim(), email.trim().toLowerCase(), password)
-      navigate(postAuthPath(location.search, false, renewal), { replace: true })
+      navigate(accountEntryPath(location.search, 'NONE', renewal), { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : '회원가입에 실패했습니다.')
     } finally {
@@ -75,7 +77,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <main className="auth-page with-public-contact">
+    <main className="auth-page account-entry">
       <section className="auth-card">
         <button className="bitman-logo-lockup auth-logo" type="button" onClick={() => navigate('/landing')}>
           <span className="bitman-logo-mark">B<i /><em /></span>
@@ -87,7 +89,7 @@ export default function RegisterPage() {
 
         <div className="auth-title">
           <h1>회원가입</h1>
-          <p>{selectedPlan ? `가입은 무료입니다. 선택한 ${getSubscriptionPlan(selectedPlan).label} 이용권 (${formatWon(getSubscriptionPlan(selectedPlan).price)}) 신청으로 이어집니다.` : '가입은 무료입니다. 이용권을 신청하면 조건검색 TOP3 전체 결과를 볼 수 있습니다.'}</p>
+          <p>{selectedPlan ? `가입은 무료입니다. 선택한 ${getSubscriptionPlan(selectedPlan).label} 이용권 (${formatWon(getSubscriptionPlan(selectedPlan).price)}) 신청으로 이어집니다.` : '카드 등록 없이 시작하세요. 가입하면 종목명과 가격이 가려진 홈 화면을 먼저 둘러볼 수 있습니다.'}</p>
         </div>
 
         <form onSubmit={handleSubmit} className="auth-form">
@@ -108,6 +110,13 @@ export default function RegisterPage() {
             <input type="password" value={passwordConfirm} onChange={event => setPasswordConfirm(event.target.value)} autoComplete="new-password" placeholder="비밀번호 재입력" />
           </label>
 
+          <details className="account-notices">
+            <summary>가입과 이용에 필요한 정보 보기</summary>
+            <p>가입과 홈 미리보기는 무료입니다. 전체 종목과 상세 분석은 계좌이체 후 관리자가 승인하면 열립니다. 자동 결제는 없습니다.</p>
+            <p>계정 관리를 위해 이름과 이메일을 저장하고, 비밀번호는 해시로 변환해 저장합니다. 구독 신청 시 입금자명과 신청 정보를 사용하며, 관리자 알림이 설정된 경우 가입·신청 정보가 텔레그램으로 전달됩니다.</p>
+            <p>종목 검색과 AI 분석은 투자 참고 정보입니다. 자료의 기준 시점과 출처를 확인하고 투자 여부를 직접 판단하세요.</p>
+            <a href={KAKAO_URL} target="_blank" rel="noreferrer">이용 조건·개인정보 처리 문의</a>
+          </details>
           <div className="auth-agreement">
             <label><input type="checkbox" checked={allChecked} onChange={toggleAll} /><span>전체 동의</span></label>
             <label><input type="checkbox" checked={agreeTerms} onChange={event => setAgreeTerms(event.target.checked)} /><span>[필수] 이용약관 동의</span></label>
@@ -117,13 +126,14 @@ export default function RegisterPage() {
 
           {error && <div className="auth-error" role="alert">{error} <Link to={authPath('login', selectedPlan, renewal)}>로그인으로 가입 확인</Link></div>}
           <button className="auth-submit" type="submit" disabled={loading}>
-            {loading ? '가입 처리 중...' : '회원가입 후 구독 신청'}
+            {loading ? '가입 처리 중...' : selectedPlan || renewal ? '회원가입 후 구독 신청' : '무료 가입하고 미리보기'}
           </button>
         </form>
 
         <p className="auth-link-row">
           이미 계정이 있나요? <Link to={authPath('login', selectedPlan, renewal)}>로그인</Link>
         </p>
+        <a className="account-back" href="/guides/stock-screening">가입 전 조건검색 예시 보기</a>
         <div className="auth-install-row">
           <PWAInstallPrompt variant="compact" showWhenDismissed label="앱 설치하기" />
         </div>
@@ -132,10 +142,7 @@ export default function RegisterPage() {
           <strong>카카오톡 문의</strong>
         </a>
       </section>
-      <a className="public-contact-bottom" href={KAKAO_URL} target="_blank" rel="noreferrer">
-        <span className="kakao-nav-mark">톡</span>
-        <strong>카카오톡 문의</strong>
-      </a>
+
     </main>
   )
 }

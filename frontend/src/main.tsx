@@ -1,6 +1,6 @@
-import { StrictMode, Suspense, lazy } from 'react'
+import { StrictMode, Suspense, lazy, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, useLocation, useNavigationType } from 'react-router-dom'
 import { AuthProvider } from './contexts/AuthContext'
 import AppLayout from './layouts/AppLayout'
 import HomePage from './pages/HomePage'
@@ -12,7 +12,6 @@ import SubscribePage from './pages/SubscribePage'
 import SubscribedRoute from './components/guards/SubscribedRoute'
 import AdminRoute from './components/guards/AdminRoute'
 import PublicOnlyRoute from './components/guards/PublicOnlyRoute'
-import AdminPage from './pages/AdminPage'
 import ClosingBetHistoryPage from './pages/ClosingBetHistoryPage'
 import TrackRecordPage from './pages/TrackRecordPage'
 import EventResearchPage from './pages/EventResearchPage'
@@ -20,6 +19,27 @@ import SubscriptionGateWatcher from './components/guards/SubscriptionGateWatcher
 import LandingPage from './pages/LandingPage'
 import { RouteHead } from './discovery/PageHead'
 import './index.css'
+
+// Keep the admin console out of the initial public and member bundles.
+const AdminPage = lazy(() => import('./pages/AdminPage').catch(() => ({
+  default: () => <main className="auth-page account-entry">
+    <section className="auth-card" role="alert">
+      <p>관리자 화면을 불러오지 못했습니다. 연결 상태를 확인하고 새로고침해 주세요.</p>
+      <button type="button" className="auth-submit" onClick={() => window.location.reload()}>새로고침</button>
+    </section>
+  </main>,
+})))
+
+function AccountPageScroll() {
+  const { pathname, hash } = useLocation()
+  const navigation = useNavigationType()
+  useLayoutEffect(() => {
+    if (navigation !== 'POP' && !hash && ['/login', '/register', '/subscribe', '/landing'].includes(pathname)) {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+    }
+  }, [pathname, hash, navigation])
+  return null
+}
 
 // 조건검색 랩은 로컬 엔진(127.0.0.1:8090)이 있어야 동작한다. 운영 빌드에는 엔진이 없으므로
 // dev 빌드에서만 연결하고, 운영 번들에서는 코드째 빠지도록 동적 import 를 DEV 분기 안에 둔다.
@@ -55,6 +75,7 @@ createRoot(document.getElementById('root')!).render(
     <AuthProvider>
       <BrowserRouter>
         <RouteHead />
+        <AccountPageScroll />
         <SubscriptionGateWatcher />
         <Routes>
           {/* 공개 라우트 — 로그인 상태면 즉시 replace 리다이렉트 (히스토리에 남지 않음) */}
@@ -76,7 +97,11 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/performance" element={<TrackRecordPage />} />
             <Route path="/research/events" element={<EventResearchPage />} />
             <Route path="/my" element={<MyPage />} />
-            <Route path="/admin" element={<AdminRoute><AdminPage /></AdminRoute>} />
+            <Route path="/admin" element={<AdminRoute>
+              <Suspense fallback={<div className="route-loading" role="status" aria-label="관리자 화면 불러오는 중"><div /></div>}>
+                <AdminPage />
+              </Suspense>
+            </AdminRoute>} />
           </Route>
         </Routes>
       </BrowserRouter>

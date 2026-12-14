@@ -5,6 +5,7 @@ import com.bitman.justbuy.condition.run.ConditionRunService;
 import com.bitman.justbuy.dto.AdminResetPasswordRequest;
 import com.bitman.justbuy.dto.AdminUpdateUserRequest;
 import com.bitman.justbuy.dto.UserDto;
+import com.bitman.justbuy.entity.SubscriptionEvent;
 import com.bitman.justbuy.service.AnalysisService;
 import com.bitman.justbuy.service.BackupService;
 import com.bitman.justbuy.service.ConditionSearchPipeline;
@@ -104,14 +105,28 @@ public class AdminController {
         return ResponseEntity.ok(subscriptionService.getSubscriptionStats());
     }
 
+    @GetMapping("/subscriptions/{userId}/history")
+    public ResponseEntity<List<SubscriptionEvent.History>> subscriptionHistory(@PathVariable UUID userId) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(subscriptionService.history(userId));
+    }
+
+    @GetMapping("/subscriptions/ledger")
+    public ResponseEntity<List<SubscriptionService.Month>> subscriptionLedger() {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(subscriptionService.ledger());
+    }
+
     @PostMapping("/subscriptions/{userId}/approve")
-    public ResponseEntity<UserDto> approve(@PathVariable UUID userId) {
-        return ResponseEntity.ok(subscriptionService.approveSubscription(userId));
+    public ResponseEntity<UserDto> approve(@PathVariable UUID userId, @AuthenticationPrincipal UUID operator,
+            @RequestBody SubscriptionService.Decision decision) {
+        return ResponseEntity.ok(subscriptionService.approveSubscription(userId, operator, decision));
     }
 
     @PostMapping("/subscriptions/{userId}/reject")
-    public ResponseEntity<UserDto> reject(@PathVariable UUID userId) {
-        return ResponseEntity.ok(subscriptionService.rejectSubscription(userId));
+    public ResponseEntity<UserDto> reject(@PathVariable UUID userId, @AuthenticationPrincipal UUID operator,
+            @RequestBody SubscriptionService.Decision decision) {
+        return ResponseEntity.ok(subscriptionService.rejectSubscription(userId, operator, decision));
     }
 
     /** 가입만 하고 한 번도 구독한 적 없는 회원(NO티어) — 신규 구독 유도 대상. */
@@ -132,8 +147,8 @@ public class AdminController {
     }
 
     @PostMapping("/subscriptions/{userId}/revoke")
-    public ResponseEntity<UserDto> revoke(@PathVariable UUID userId) {
-        return ResponseEntity.ok(subscriptionService.revokeSubscription(userId));
+    public ResponseEntity<UserDto> revoke(@PathVariable UUID userId, @AuthenticationPrincipal UUID operator) {
+        return ResponseEntity.ok(subscriptionService.revokeSubscription(userId, operator));
     }
 
     @PostMapping("/subscriptions/expire-now")
@@ -144,10 +159,10 @@ public class AdminController {
     // --- 회원관리 ---
 
     @PutMapping("/users/{userId}")
-    public ResponseEntity<UserDto> updateUser(@PathVariable UUID userId,
+    public ResponseEntity<UserDto> updateUser(@PathVariable UUID userId, @AuthenticationPrincipal UUID operator,
                                                @Valid @RequestBody AdminUpdateUserRequest request) {
         return ResponseEntity.ok(subscriptionService.adminUpdateUser(
-                userId, request.name(), request.email(), request.subscription()));
+                userId, request.name(), request.email(), request.subscription(), operator));
     }
 
     @PutMapping("/users/{userId}/password")

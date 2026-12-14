@@ -1,9 +1,13 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAnalysis, type AnalysisResult } from '../hooks/useAnalysis'
 import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { useMainConditions } from '../hooks/useMainConditions'
-import { fetchConditionSection, type ConditionSectionResponse, type ConditionSignal } from '../api/conditionApi'
+import type { ConditionSectionResponse, ConditionSignal } from '../api/conditionApi'
+import { snapshotTime, useHomeSectionRefresh } from './useHomeSectionRefresh'
+import { memberTierOf } from '../lib/memberTier'
+import { formatWon, getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
+import { guides } from '../discovery/site'
 import { DetectionEvidence } from '../components/app/DetectionEvidence'
 import { AgentMascot } from '../components/app/AgentMascot'
 import { KeywordSearchPanel } from '../components/app/KeywordSearchPanel'
@@ -75,7 +79,7 @@ const sections: Section[] = [
     id: 'alerts',
     icon: 'alert',
     title: '종목 알림이',
-    columns: ['관심종목', '조건', '상태', '채널'],
+    columns: ['관심종목', '조건', '현재가', '채널'],
     rows: [],
   },
 ]
@@ -94,11 +98,26 @@ function CategoryIcon({ type }: { type: Section['icon'] }) {
   return <span className={`category-icon category-icon-${type}`} aria-hidden="true" />
 }
 
-function maskValue(value: string) {
-  if (/^[+-]/.test(value)) return value
-  if (/^[0-9,]+/.test(value)) return value.replace(/[0-9]/g, 'X')
-  if (value.length <= 2) return value
-  return `${value[0]}${value.slice(1).replace(/[가-힣A-Za-z0-9]/g, 'X')}`
+function cardState(section: ConditionSectionResponse | undefined, checked: boolean) {
+  if (!section) return '준비 중'
+  const { asOf, sourceStatus: source, latestAnalysis: latest, signals } = section
+  if (checked && latest?.outcome === 'FAILED') return '분석 실패'
+  if ((checked && latest && (latest.outcome === 'PARTIAL' || latest.agentsSucceeded < latest.agentsUsed))
+    || source === 'CLOSING_PRECLOSE_PARTIAL') return '일부 확인'
+  if (source === 'DATA_UNAVAILABLE' || source === 'CLOSING_PRECLOSE_UNAVAILABLE') return '미확인'
+  if (source === PRECLOSE_DELAYED_STATUS) return '지연'
+  if (source === PRECLOSE_WAITING_STATUS || source === 'REALTIME_WAITING') return '대기'
+  if (source === PRECLOSE_REPLAY_STATUS) return '재검증'
+  if (!signals?.length) {
+    if ((checked && latest?.outcome === 'EMPTY') || source?.endsWith('_EMPTY') || isEngineSection(section)) return '0건'
+    return '준비 중'
+  }
+  if (source === PRECLOSE_RETAINED_STATUS || source === 'STALE_CACHE' || source === 'ENGINE_LAST_SCAN') return '이전 결과'
+  const date = snapshotTime(asOf)
+  if (!Number.isFinite(date) || date > Date.now() + 60_000) return '시각 미확인'
+  if (formatKstDateKey(new Date(date)) !== formatKstDateKey(new Date(Date.now()))) return '이전 결과'
+  if (source === 'PRECOMPUTED' || source === 'SERVICE_FALLBACK') return '저장 결과'
+  return '오늘 관측'
 }
 
 function rowsFromCondition(section: ConditionSectionResponse | undefined, fallbackRows: Section['rows'], preclose: boolean) {
@@ -179,7 +198,8 @@ function sectionSourceStatus(section: ConditionSectionResponse | undefined) {
   if (section.sourceStatus === 'ENGINE_SIGNAL') return '조건검색 · 종가 기준'
   if (section.sourceStatus === 'ENGINE_WATCHLIST') return '관찰 종목 · 09:00 시가 확인'
   if (section.sourceStatus === 'REALTIME_SCAN') return '실시간 포착'
-  if (section.sourceStatus === 'PRECOMPUTED') return '실시간 캐시'
+  if (section.sourceStatus === 'LEADER_SCAN') return '주도주 포착'
+  if (section.sourceStatus === 'PRECOMPUTED') return '저장 결과'
   if (section.sourceStatus === 'STALE_CACHE') return '최근 저장 결과'
   if (section.sourceStatus === 'REALTIME_EMPTY') return '실시간 대기'
   if (section.sourceStatus === 'REALTIME_WAITING') return '정규장 대기'
@@ -197,11 +217,6 @@ function formatKstTime(value: string | null) {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
-
-function snapshotTime(value?: string | null) {
-  if (!value) return NaN
-  return Date.parse(isConditionDateOnly(value) ? `${value}T00:00:00+09:00` : value)
 }
 
 function sectionWarning(section: ConditionSectionResponse | undefined) {
@@ -245,10 +260,15 @@ function ResultPanel({
           {result && (
             <>
               <div className="analysis-meta">
-                <span>{result.isPrecomputed ? '예약 분석' : '실시간 분석'}</span>
+                <span>{result.isPrecomputed ? '예약 분석' : '요청 분석'}</span>
                 <span>{result.metadata.agentsSucceeded}/{result.metadata.agentsUsed} AI</span>
-                <span>{new Date(result.updatedAt).toLocaleString('ko-KR')}</span>
+                <span>{formatConditionAsOf(result.updatedAt) || '분석 시각 미확인'}</span>
               </div>
+              {result.metadata.agentsSucceeded < result.metadata.agentsUsed && (
+                <p className="condition-warning-strip" role="status">
+                  {result.metadata.agentsSucceeded > 0 ? '일부 AI 응답만 반영된 분석입니다.' : '응답을 확인한 AI가 없습니다.'}
+                </p>
+              )}
               {result.stockPicks?.length > 0 && (
                 <section className="analysis-pick-list">
                   <h3>포착 종목</h3>
@@ -278,11 +298,35 @@ function ResultPanel({
 }
 
 export default function HomePage() {
+  const { user } = useAuth()
+  const tier = user ? memberTierOf(user) : 'NONE'
+  // Account and entitlement changes must not carry a previous member's search or evidence across.
+  return <HomeWorkspace key={user?.id + ':' + tier} hasAccess={tier === 'ACTIVE'} />
+}
+
+function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   const [expandedEvidence, setExpandedEvidence] = useState<string | null>(null)
   const navigate = useNavigate()
   const { user } = useAuth()
   const { result, loading, error, analyze, clear } = useAnalysis()
-  const { data: mainConditions, loading: conditionsLoading, error: conditionsError } = useMainConditions(30_000)
+  const { data: mainConditions, loading: conditionsLoading, error: conditionsError, refetch } = useMainConditions(30_000)
+  const { cards, refresh } = useHomeSectionRefresh(mainConditions)
+  const locked = !hasAccess || mainConditions?.preview === true || !!(mainConditions?.tier && mainConditions.tier !== 'ACTIVE')
+  const pending = user?.subscription === 'pending' || mainConditions?.tier === 'PENDING'
+  const expired = user?.subscriptionExpired || mainConditions?.tier === 'EXPIRED'
+  const plans = expired ? subscribePath(user?.subscriptionPlan ?? 'MONTHLY', true) : '/subscribe'
+  const upgradeNotice = useRef<HTMLElement>(null)
+  const [pastUpgradeNotice, setPastUpgradeNotice] = useState(false)
+  useEffect(() => {
+    const notice = upgradeNotice.current
+    if (!locked || !notice || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => {
+      setPastUpgradeNotice(!entry.isIntersecting && entry.boundingClientRect.bottom <= 0)
+    })
+    observer.observe(notice)
+    return () => observer.disconnect()
+  }, [locked])
+  const openPlans = () => navigate(plans, { state: { from: '/', renewal: !!expired } })
   const [query, setQuery] = useState('')
   const [activeQuery, setActiveQuery] = useState('')
   const [panelOpen, setPanelOpen] = useState(false)
@@ -292,30 +336,30 @@ export default function HomePage() {
   const [keywordLoading, setKeywordLoading] = useState(false)
   const [keywordError, setKeywordError] = useState<string | null>(null)
   // 검색 업그레이드: 같은 검색어를 AI 조건검색 엔진에도 보내 결과를 보강하거나 이어받는다.
-  const searchUpgrade = useSearchUpgrade(keywordPanelOpen ? keywordRequest.query : '', { result: keywordResult, loading: keywordLoading, error: keywordError }, keywordRequest.id)
+  const searchUpgrade = useSearchUpgrade(!locked && keywordPanelOpen ? keywordRequest.query : '', { result: keywordResult, loading: keywordLoading, error: keywordError }, keywordRequest.id)
   const keywordGeneration = useRef(0)
   const keywordController = useRef<AbortController | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const [endpointSections, setEndpointSections] = useState<Record<string, { data: ConditionSectionResponse; feed: typeof mainConditions }>>({})
-  const [endpointStatus, setEndpointStatus] = useState<Record<string, string>>({})
-  const [endpointLoading, setEndpointLoading] = useState<string | null>(null)
   const handledActionRef = useRef('')
-  const queryRef = useRef('')
-  const feedRef = useRef(mainConditions)
-  feedRef.current = mainConditions
-  const endpointGeneration = useRef(0)
-  const locked = user?.role !== 'ADMIN' && user?.subscription !== 'pro'
-
-  useEffect(() => {
-    queryRef.current = query
-  }, [query])
 
   useEffect(() => () => {
     keywordGeneration.current++
     keywordController.current?.abort()
   }, [])
 
+  useEffect(() => {
+    if (!locked) return
+    setExpandedEvidence(null)
+    keywordGeneration.current++
+    keywordController.current?.abort()
+    setKeywordPanelOpen(false)
+    setKeywordResult(null)
+    setPanelOpen(false)
+    clear()
+  }, [locked, clear])
+
   const runAnalysis = (analysisQuery: string, mode?: string) => {
+    if (locked) return openPlans()
     setActiveQuery(analysisQuery)
     setPanelOpen(true)
     analyze(analysisQuery, mode)
@@ -323,6 +367,7 @@ export default function HomePage() {
 
   const runKeywordSearch = async (rawQuery: string) => {
     const searchQuery = rawQuery.trim()
+    if (locked) return openPlans()
     if (!searchQuery) return
     const request = ++keywordGeneration.current
     keywordController.current?.abort()
@@ -369,23 +414,9 @@ export default function HomePage() {
     clear()
   }
 
-  const loadConditionEndpoint = async (section: Section) => {
-    if (section.id === 'alerts') return
-    const request = ++endpointGeneration.current
-    const feed = feedRef.current
-    setEndpointLoading(section.id)
-    setEndpointStatus(prev => ({ ...prev, [section.id]: '최신 후보 불러오는 중' }))
-
-    try {
-      const latest = await fetchConditionSection(section.id, getStoredToken() || undefined)
-      if (request === endpointGeneration.current && feed === feedRef.current) {
-        setEndpointSections(prev => ({ ...prev, [section.id]: { data: latest, feed } }))
-        setEndpointStatus(prev => ({ ...prev, [section.id]: latest.signals?.length ? `${latest.title} 최신 후보 반영` : `${latest.title} 결과 없음` }))
-      }
-    } catch (err) {
-      if (request === endpointGeneration.current && feed === feedRef.current) setEndpointStatus(prev => ({ ...prev, [section.id]: err instanceof Error ? err.message : '최신 후보를 불러오지 못했습니다' }))
-    }
-    if (request === endpointGeneration.current) setEndpointLoading(null)
+  const loadConditionEndpoint = (section: Section) => {
+    if (locked) return openPlans()
+    if (section.id !== 'alerts') void refresh(section.id)
   }
 
   const runUsageEndpoint = () => {
@@ -398,7 +429,7 @@ export default function HomePage() {
   }
 
   const runStockEndpoint = () => {
-    const nextQuery = queryRef.current.trim()
+    const nextQuery = query.trim()
     runAnalysis(nextQuery ? `${nextQuery} 종목 분석` : '오늘 관심 종목 분석', '분석해줘')
   }
 
@@ -409,14 +440,14 @@ export default function HomePage() {
     if (action === 'stock') runStockEndpoint()
   }
 
-  const runQueuedAction = (action: string) => {
+  const runQueuedAction = useEffectEvent((action: string) => {
     if (!action || handledActionRef.current === action) return
     handledActionRef.current = action
     runQuickAction(action)
     window.setTimeout(() => {
       if (handledActionRef.current === action) handledActionRef.current = ''
     }, 500)
-  }
+  })
 
   useEffect(() => {
     let action = ''
@@ -425,11 +456,7 @@ export default function HomePage() {
       if (action) sessionStorage.removeItem('bitman_home_action')
     } catch { /* ignore */ }
 
-    if (!action) {
-      handledActionRef.current = ''
-    } else {
-      window.setTimeout(() => runQueuedAction(action), 120)
-    }
+    if (action) runQueuedAction(action)
 
     const onHomeAction = (event: Event) => {
       const nextAction = (event as CustomEvent<string>).detail || ''
@@ -450,10 +477,11 @@ export default function HomePage() {
       section.id === 'alerts' ? mainConditions?.sections.alerts :
       undefined
 
-    const manual = endpointSections[section.id]
+    const card = cards[section.id]?.feed === mainConditions ? cards[section.id] : undefined
+    const manual = card?.data
     const mainTime = snapshotTime(mainSection?.asOf)
-    const manualTime = snapshotTime(manual?.data.asOf)
-    const manualClosing = section.id === 'closing-bet' ? manual?.data : undefined
+    const manualTime = snapshotTime(manual?.asOf)
+    const manualClosing = section.id === 'closing-bet' ? manual : undefined
     const mainSession = Number.isFinite(mainTime) ? formatKstDateKey(new Date(mainTime)) : ''
     const today = formatKstDateKey(new Date(Date.now()))
     const waitingOrDelayed = manualClosing?.sourceStatus === PRECLOSE_WAITING_STATUS || manualClosing?.sourceStatus === PRECLOSE_DELAYED_STATUS
@@ -467,14 +495,14 @@ export default function HomePage() {
       && mainSection && mainSection.signals?.length < CANDIDATE_LIMIT && PRECLOSE_INCOMPLETE_STATUSES.has(mainSection.sourceStatus)
       && mainSession === today && formatKstDateKey(new Date(manualTime)) === today
     // A replay uses the observation cutoff, which precedes the original publication in the same scan minute.
-    const sameScanReplay = section.id === 'closing-bet' && manual?.data.sourceStatus === PRECLOSE_REPLAY_STATUS
-      && manual.data.signals?.length > 0 && mainSection?.signals?.length === 0
+    const sameScanReplay = section.id === 'closing-bet' && manual?.sourceStatus === PRECLOSE_REPLAY_STATUS
+      && manual.signals?.length > 0 && mainSection?.signals?.length === 0
       && PRECLOSE_REPLAY_ORIGINAL_STATUSES.has(mainSection.sourceStatus)
       && Math.floor(manualTime / 60_000) === Math.floor(mainTime / 60_000)
-    const usesManual = !!manual && manual.feed === mainConditions
+    const usesManual = !!manual
       && (pendingClosing || retainedClosing || sameScanReplay || !mainSection
         || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
-    const apiSection = manual && usesManual ? manual.data : mainSection
+    const apiSection = usesManual ? manual : mainSection
     const sourceStatus = apiSection?.sourceStatus
     const preclose = section.id === 'closing-bet' && sourceStatus ? PRECLOSE_PRESENTATION.get(sourceStatus) : undefined
     const precloseReplay = section.id === 'closing-bet' && sourceStatus === PRECLOSE_REPLAY_STATUS
@@ -499,15 +527,22 @@ export default function HomePage() {
       columns[3] = '목표 상승 여력'
     }
 
+    const failed = !!card?.failed || (!!manual && !usesManual && Number.isFinite(manualTime) && manualTime < mainTime)
+    const state = cardState(apiSection, !!latestAnalysis)
+    const oldScan = (state === '이전 결과' || !!conditionsError || failed)
+      && (sourceStatus === 'REALTIME_SCAN' || sourceStatus === 'LEADER_SCAN' || sourceStatus === 'ENGINE_LIVE_SCAN')
     return {
       ...section,
+      failed,
+      pending: !!card?.pending,
+      state: failed ? '갱신 실패' : state,
       preclose: !!preclose,
       precloseReplay,
       columns,
       rows,
-      sourceStatus: endpointLoading === section.id ? '최신 후보 불러오는 중' : rows.length === 0 && latestAnalysis
+      sourceStatus: rows.length === 0 && latestAnalysis
         ? latestAnalysis.label : precloseLabel ?? (closingArchive ? '종가매매 저장 결과'
-          : (usesManual ? endpointStatus[section.id] : undefined) || sectionSourceStatus(apiSection)),
+          : oldScan ? '이전 포착 결과' : sectionSourceStatus(apiSection)),
       asOf: apiSection?.asOf ?? undefined,
       asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf ?? undefined),
       latestAnalysisMessage: [latestAnalysisMessage, hasWatch && PRECLOSE_WATCH_MESSAGE, hasRanking && PRECLOSE_RANKING_MESSAGE].filter(Boolean).join(' '),
@@ -521,7 +556,9 @@ export default function HomePage() {
         <div className="agent-welcome-copy">
           <span className="agent-identity"><span aria-hidden="true">B</span> 나의 AI 분석 파트너</span>
           <h1 id="agent-welcome-title">오늘의 종목,<br />BitMan과 함께.</h1>
-          <p>단타부터 종가매매까지, 조건에 맞는 종목을 한곳에서.</p>
+          <p>{locked
+            ? '지금은 미리보기입니다. 조건검색과 종목별 분석은 이용권 승인 후 열립니다.'
+            : '관심 종목이나 조건을 입력하고, 포착 시각과 실제 검출 근거를 확인하세요.'}</p>
           <form className="maker-search-box" onSubmit={handleSearch} role="search">
             <span className="agent-search-icon" aria-hidden="true" />
             <input
@@ -530,8 +567,9 @@ export default function HomePage() {
               value={query}
               onChange={event => setQuery(event.target.value)}
               placeholder="종목·조건 검색"
+              maxLength={200}
             />
-            <button type="submit">AI 조건검색</button>
+            <button type="submit">{locked ? '이용권 보기' : 'AI 조건검색'}</button>
           </form>
           <div className="keyword-search-examples" aria-label="조건검색 예시">
             {keywordExamples.map(example => (
@@ -549,35 +587,64 @@ export default function HomePage() {
         </div>
       </section>
 
+      {locked && (
+        <aside ref={upgradeNotice} className="home-upgrade" aria-label="이용권 안내">
+          <div>
+            <strong>{pending ? '구독 승인 대기 중' : expired ? '이용 기간이 끝났습니다' : '무료 미리보기'}</strong>
+            <p>{pending ? '승인 전에는 미리보기만 보입니다. 신청 상태를 확인하세요.'
+              : '포착 시각과 성과 요약은 지금 볼 수 있습니다. 구독하면 종목명, 가격, 조건별 근거와 위험 요인을 확인할 수 있습니다.'}</p>
+          </div>
+          <Link to={plans}>{pending ? '신청 상태 확인' : '이용권 비교'}</Link>
+        </aside>
+      )}
+
+      <div className="home-feed" data-error={!!conditionsError}>
+        <div role="status">
+          <strong>{conditionsError ? '조회 실패' : conditionsLoading ? '조건검색 갱신 중' : '조건검색 현황'}</strong>
+          <span>{conditionsError
+            ? mainConditions ? '마지막 조회 결과를 표시합니다.' : '목록을 불러오지 못했습니다.'
+            : mainConditions?.asOf ? formatConditionAsOf(mainConditions.asOf) + ' 조회 · 종목별 기준 시각은 다를 수 있습니다.' : '첫 결과를 기다리고 있습니다.'}</span>
+        </div>
+        <button type="button" disabled={conditionsLoading} onClick={() => void refetch()}>
+          {conditionsError ? '전체 다시 불러오기' : '전체 새로고침'}
+        </button>
+      </div>
       <nav className="agent-mode-nav" aria-label="조건검색 바로가기">
-        {sections.filter(section => section.id !== 'alerts').map(section => (
-          <Link key={section.id} className={`agent-card-${section.icon}`} to={`/#${section.id}`}><span className="agent-mode-dot" aria-hidden="true" /><span>{section.title}</span></Link>
+        {displayedSections.filter(section => section.id !== 'alerts').map(section => (
+          <Link key={section.id} className={`agent-card-${section.icon}`} to={`/#${section.id}`}>
+            <span>{section.title}</span>
+            <small data-current={!conditionsError && section.state === '오늘 관측'}>
+              {section.pending ? '조회 중' : conditionsError ? mainConditions ? '이전 결과' : '미확인' : section.state}
+            </small>
+          </Link>
         ))}
       </nav>
 
-      <div className="condition-track-summary" aria-label="공개 사건 연구 바로가기">
-        <Link to="/research/events">공개 사건 연구</Link>
-        <span>공식 공급 계약·자사주 근거와 발행 후 성과 관측</span>
+      <div className="home-track">
+        <div className="home-track-title">
+          <h2>포착 후 성과</h2>
+          <div>
+            <Link to={locked ? plans : '/performance'}>{locked ? '구독 후 성적표 보기' : '모드별 성적표'}</Link>
+            <Link to={locked ? plans : '/research/events'}>{locked ? '구독 후 연구 보기' : '공개 사건 연구'}</Link>
+          </div>
+        </div>
+        {mainConditions?.trackRecord && (
+          <div className="condition-track-summary" aria-label="조건검색 성과 요약">
+            <span>측정 완료 {mainConditions.trackRecord.totalSignals}건</span>
+            <span>5거래일 평균 {mainConditions.trackRecord.avgMaxReturnPct === '-' ? '자료 없음' : mainConditions.trackRecord.avgMaxReturnPct}</span>
+            <span>5거래일 승률 {mainConditions.trackRecord.winRate5d === '-' ? '자료 없음' : mainConditions.trackRecord.winRate5d}</span>
+          </div>
+        )}
+        <p>{mainConditions?.trackRecord
+          ? '포착 당시와 5거래일 후의 가격을 비교한 기록입니다. 모드별 성적표는 별도 기간을 사용합니다.'
+          : '성과 자료를 확인한 뒤 표시합니다.'}</p>
       </div>
 
-      {conditionsError && (
-        <div className="condition-feed-status">
-          조건검색 결과를 불러오지 못해 기본 화면을 표시합니다.
-        </div>
-      )}
-
-      {mainConditions?.trackRecord && (
-        <div className="condition-track-summary" aria-label="조건검색 성과 요약">
-          <span>측정 완료 {mainConditions.trackRecord.totalSignals}건</span>
-          <span>5거래일 평균 {mainConditions.trackRecord.avgMaxReturnPct === '-' ? '자료 없음' : mainConditions.trackRecord.avgMaxReturnPct}</span>
-          <span>5거래일 승률 {mainConditions.trackRecord.winRate5d === '-' ? '자료 없음' : mainConditions.trackRecord.winRate5d}</span>
-          {mainConditions.asOf && <span>{formatConditionAsOf(mainConditions.asOf)} 기준</span>}
-        </div>
-      )}
-
       <div className="agent-section-heading">
-        <div><h2>조건별 관심 종목</h2><p>카드를 선택해 후보를 확인하고 상세 분석을 받아보세요.</p></div>
-        <span>BitMan 조건검색</span>
+        <div><h2>조건별 관심 종목</h2><p>{locked
+          ? '구독 후 개별 종목의 검출 근거를 펼쳐 볼 수 있습니다.'
+          : '종목을 누르면 저장된 근거를 확인할 수 있습니다. 추가 AI 분석은 별도로 실행합니다.'}</p></div>
+        <a href={guides.evidence.path}>근거 읽는 법</a>
       </div>
       <div className="agent-condition-grid">
       {displayedSections.map(section => (
@@ -587,8 +654,8 @@ export default function HomePage() {
             <div className="rank-title-copy">
               <h2 id={`${section.id}-title`}>{section.title}</h2>
               <span>
-                {conditionsLoading ? '조건검색 갱신 중' : section.sourceStatus}
-                {!conditionsLoading && section.asOfLabel ? ` · ${section.asOfLabel} 기준` : ''}
+                {section.pending ? '최신 후보 불러오는 중' : conditionsLoading && !mainConditions ? '조건검색 갱신 중' : section.sourceStatus}
+                {section.asOfLabel ? ` · ${section.asOfLabel} 기준` : ''}
               </span>
               {section.scheduleLabel && <em className="rank-schedule-label">{section.scheduleLabel}</em>}
               {section.preclose && section.rows.length > 0 && section.rows.length < CANDIDATE_LIMIT && (
@@ -598,12 +665,19 @@ export default function HomePage() {
             <button
               className="top3-badge"
               type="button"
-              aria-label={section.id === 'alerts' ? '종목 알림이 보기' : `${section.title} 상위 후보 새로고침`}
-              onClick={() => section.id === 'alerts' ? document.getElementById('alerts')?.scrollIntoView({ behavior: 'smooth' }) : loadConditionEndpoint(section)}
+              disabled={section.pending || conditionsLoading}
+              aria-label={locked ? section.title + ' 이용권 보기' : section.id === 'alerts' ? '종목 알림이 보기' : `${section.title} 상위 후보 새로고침`}
+              onClick={() => locked ? openPlans() : section.id === 'alerts' ? document.getElementById('alerts')?.scrollIntoView({ behavior: 'smooth' }) : loadConditionEndpoint(section)}
             >
-              TOP3
+              {locked ? '미리보기' : 'TOP3'}
             </button>
           </div>
+
+          {section.failed && (
+            <div className="condition-warning-strip" role="alert">
+              {section.rows.length ? '새 결과를 확인하지 못해 기존 결과를 유지합니다.' : '최신 결과를 확인하지 못했습니다. 다시 불러오세요.'}
+            </div>
+          )}
 
           {section.warning && (
             <div className="condition-warning-strip">
@@ -629,32 +703,31 @@ export default function HomePage() {
               const observation = section.precloseReplay || row.watch || row.ranking
               const badge = row.ranking ? '순위 후보' : row.watch ? '관찰 후보' : row.relaxed ? '완화 기준' : ''
               return (
-              <Fragment key={`${section.id}-${row.code || row.name}`}>
+              <Fragment key={`${section.id}-${row.code || index}`}>
               <button
                 className="rank-table-row"
                 type="button"
-                key={`${section.id}-${row.name}`}
                 aria-expanded={!locked && expandedEvidence === `${section.id}-${row.code || row.name}`}
                 onClick={() => locked
-                  ? section.mode && runAnalysis(`${row.name} ${section.title} 상세 분석`, section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)
+                  ? openPlans()
                   : setExpandedEvidence(previous => previous === `${section.id}-${row.code || row.name}` ? null : `${section.id}-${row.code || row.name}`)}
               >
                 <span className="rank-name">
                   <strong>{index + 1}</strong>
                   <span className="rank-name-copy">
-                    <span>{locked ? maskValue(row.name) : row.name}</span>
+                    <span>{locked ? '종목 비공개' : row.name}</span>
                     {badge && <small className="rank-candidate-label">{badge}</small>}
                     {!observation && row.captureTime && <em>포착 {row.captureTime}</em>}
-                    <span className="rank-evidence-hint">검출 근거 {expandedEvidence === `${section.id}-${row.code || row.name}` ? '접기' : '펼치기'}</span>
+                    <span className="rank-evidence-hint">{locked ? '구독 후 확인' : expandedEvidence === `${section.id}-${row.code || row.name}` ? '검출 근거 접기' : '검출 근거 펼치기'}</span>
                   </span>
                 </span>
-                <span data-mobile-label={section.columns[1]}>{locked ? maskValue(row.a) : row.a}</span>
-                <span data-mobile-label={section.columns[2]}>{locked ? maskValue(row.b) : row.b}</span>
-                <span data-mobile-label={section.columns[3]} className={row.c.startsWith('+') ? 'profit-text' : ''}>{locked ? maskValue(row.c) : row.c}</span>
+                <span data-mobile-label={section.columns[1]}>{locked ? '•••' : row.a}</span>
+                <span data-mobile-label={section.columns[2]}>{locked ? '•••' : row.b}</span>
+                <span data-mobile-label={section.columns[3]} className={!locked && row.c.startsWith('+') ? 'profit-text' : ''}>{locked ? '•••' : row.c}</span>
               </button>
               {!locked && row.signal && expandedEvidence === `${section.id}-${row.code || row.name}` &&
                 <DetectionEvidence signal={row.signal} basisAt={observation ? section.asOf : undefined}
-                  onAnalyze={() => section.mode && runAnalysis(`${row.name} ${section.title} 상세 분석`, section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
+                  onAnalyze={() => runAnalysis(`${row.name} ${section.title} 상세 분석`, !section.mode || section.mode === 'JONGGA_V2' ? '분석해줘' : section.mode)} />}
               </Fragment>
               )
             })}
@@ -665,14 +738,14 @@ export default function HomePage() {
             )}
           </div>
 
-          {section.mode && section.id !== 'alerts' && (
+          {!locked && section.mode && section.id !== 'alerts' && (
             <button
               className="section-endpoint-button"
               type="button"
-              disabled={endpointLoading === section.id}
+              disabled={section.pending || conditionsLoading}
               onClick={() => loadConditionEndpoint(section)}
             >
-              {endpointLoading === section.id ? '최신 후보 불러오는 중...' : `${section.title} 최신 후보 새로고침`}
+              {section.pending ? '최신 후보 불러오는 중...' : section.failed ? section.title + ' 다시 불러오기' : `${section.title} 최신 후보 새로고침`}
             </button>
           )}
 
@@ -690,7 +763,7 @@ export default function HomePage() {
             <button
               className="section-endpoint-button section-history-button"
               type="button"
-              onClick={() => navigate('/history/closing-bet')}
+              onClick={() => locked ? openPlans() : navigate('/history/closing-bet')}
             >
               {section.preclose ? '기존 종가매매 성과 보기' : '종가매매 추천종목 히스토리 보기'}
             </button>
@@ -700,10 +773,11 @@ export default function HomePage() {
       </div>
 
       <div className="home-action-grid">
-        <button type="button" onClick={runUsageEndpoint}>앱 이용방법</button>
+        {locked ? <a href={guides.search.path}>앱 이용방법</a>
+          : <button type="button" onClick={runUsageEndpoint}>앱 이용방법</button>}
         <a className="contact-tile" href="https://open.kakao.com/o/sJVLbWUe" target="_blank" rel="noreferrer">
           <span className="kakao-mark kakao-mark-small">톡</span>
-          <span>문의 하기</span>
+          <span>문의하기</span>
         </a>
         <button type="button" onClick={runThemeEndpoint}>테마분석</button>
         <button type="button" onClick={runStockEndpoint}>종목분석</button>
@@ -711,38 +785,30 @@ export default function HomePage() {
 
       <a className="community-cta contact-cta" href="https://open.kakao.com/o/sJVLbWUe" target="_blank" rel="noreferrer">
         <span className="kakao-mark">톡</span>
-        <strong>카카오톡 문의 하기(클릭)</strong>
+        <strong>카카오톡으로 문의하기</strong>
         <span className="circle-arrow">→</span>
       </a>
 
       <p className="investment-notice">
-        투자 유의: 본 서비스의 조건검색 결과와 AI 분석은 투자 참고용 정보이며, 특정 종목의 매수/매도 추천이나 수익 보장을 의미하지 않습니다. 최종 투자 판단과 책임은 이용자 본인에게 있습니다.
+        조건검색과 AI 분석은 투자 참고용 정보입니다. 수익을 보장하지 않으며 최종 투자 판단과 책임은 이용자 본인에게 있습니다.
       </p>
 
-      {locked && (
+      {locked && pastUpgradeNotice && (
         <button
           className="subscribe-sticky-cta"
           type="button"
-          onClick={() => navigate('/subscribe', {
-            state: {
-              from: '/',
-              renewal: user?.subscriptionExpired,
-              message: user?.subscriptionExpired
-                ? '이용권이 만료되었습니다. 재구독 신청을 해주세요.'
-                : '구독하면 종목명과 진입가·목표가까지 전부 공개됩니다.',
-            },
-          })}
+          onClick={openPlans}
         >
-          {user?.subscriptionExpired
+          {pending ? '구독 신청 상태 확인' : expired
             ? '재구독하고 전체 종목 보기'
-            : '구독 플랜 선택하고 전체 종목 보기'}
+            : '전체 종목과 검출 근거 보기 · 1개월 ' + formatWon(getSubscriptionPlan('MONTHLY').price)}
         </button>
       )}
 
-      {panelOpen && (
+      {!locked && panelOpen && (
         <ResultPanel query={activeQuery} loading={loading} error={error} result={result} onClose={closePanel} />
       )}
-      {keywordPanelOpen && (
+      {!locked && keywordPanelOpen && (
         <KeywordSearchPanel query={keywordRequest.query} loading={keywordLoading} error={keywordError} result={keywordResult} onClose={closeKeywordPanel} onEdit={editKeywordSearch} upgrade={searchUpgrade} />
       )}
     </main>

@@ -26,6 +26,11 @@ class SubscriptionPlanMigrationTest {
             }
             Flyway.configure().dataSource(url, "sa", "").baselineOnMigrate(true)
                 .locations("classpath:db/migration").load().migrate();
+            try (var stmt = connection.createStatement();
+                 var receipts = stmt.executeQuery("SELECT COUNT(*) FROM subscription_events")) {
+                assertThat(receipts.next()).isTrue();
+                assertThat(receipts.getInt(1)).isZero();
+            }
             try (var statement = connection.createStatement();
                  var rows = statement.executeQuery("""
                      SELECT subscription, subscription_end_date, subscription_approved_at,

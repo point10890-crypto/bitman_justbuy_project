@@ -1,4 +1,5 @@
 /** Auth / Subscription / Admin API 클라이언트 */
+import { getSubscriptionPlan } from '../lib/subscriptionPlans'
 import { API_BASE } from './config'
 import { withRequestDeadline } from './requestDeadline'
 
@@ -292,18 +293,65 @@ export async function fetchPendingSubscriptions(token: string): Promise<UserDto[
   return res.json()
 }
 
-export async function approveSubscription(token: string, userId: string): Promise<UserDto> {
+export interface LedgerMonth {
+  month: string
+  applications: number
+  firstCount: number
+  renewalCount: number
+  firstKrw: number
+  renewalKrw: number
+  rejected: number
+  unconfirmed: number
+}
+
+export interface SubscriptionEntry {
+  id: number
+  eventType: 'APPLIED' | 'CONFIRMED' | 'APPROVED' | 'REJECTED' | 'ADJUSTED' | 'EXPIRED' | 'REVOKED'
+  planId: SubscriptionPlanId | null
+  renewal: boolean
+  amountKrw: number | null
+  recordedAt: string
+  accessUntil: string | null
+}
+
+async function readJournal<T>(token: string, path: string): Promise<T[]> {
+  return withRequestDeadline(async signal => {
+    const response = await apiFetch(API_BASE + path, { headers: authHeaders(token), signal, cache: 'no-store' })
+    if (!response.ok) await handleError(response)
+    const rows = await response.json()
+    if (!Array.isArray(rows)) throw new Error('구독 기록을 읽지 못했습니다.')
+    return rows
+  }, 12_000, '기록 조회가 지연되고 있습니다.')
+}
+
+export const fetchSubscriptionLedger = (token: string) => readJournal<LedgerMonth>(token, '/api/admin/subscriptions/ledger')
+export const fetchMemberHistory = (token: string, memberId: string) =>
+  readJournal<SubscriptionEntry>(token, '/api/admin/subscriptions/' + encodeURIComponent(memberId) + '/history')
+export const fetchSubscriptionHistory = (token: string) => readJournal<SubscriptionEntry>(token, '/api/subscription/history')
+
+function decision(snapshot: UserDto, approve: boolean) {
+  const plan = getSubscriptionPlan(snapshot.requestedSubscriptionPlan)
+  return JSON.stringify({
+    requestedAt: snapshot.subscriptionRequestedAt ?? null,
+    plan: plan.id,
+    confirmedKrw: approve ? plan.price : undefined,
+  })
+}
+
+export async function approveSubscription(token: string, userId: string, snapshot: UserDto): Promise<UserDto> {
   const res = await apiFetch(`${API_BASE}/api/admin/subscriptions/${userId}/approve`, {
     method: 'POST',
+    body: decision(snapshot, true),
     headers: authHeaders(token),
   })
   if (!res.ok) await handleError(res)
   return res.json()
 }
 
-export async function rejectSubscription(token: string, userId: string): Promise<UserDto> {
+export async function rejectSubscription(token: string, userId: string, snapshot: UserDto): Promise<UserDto> {
   const res = await apiFetch(`${API_BASE}/api/admin/subscriptions/${userId}/reject`, {
     method: 'POST',
+    body: decision(snapshot, false),
     headers: authHeaders(token),
   })
   if (!res.ok) await handleError(res)

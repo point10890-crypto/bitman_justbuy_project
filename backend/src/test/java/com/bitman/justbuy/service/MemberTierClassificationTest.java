@@ -43,7 +43,8 @@ class MemberTierClassificationTest {
     @BeforeEach
     void setUp() {
         ObjectProvider<TelegramNotifier> notifierProvider = mock(ObjectProvider.class);
-        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider);
+        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
     }
 
     private static User proMember(UUID id) {

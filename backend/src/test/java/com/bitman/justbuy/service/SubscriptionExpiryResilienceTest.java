@@ -48,7 +48,8 @@ class SubscriptionExpiryResilienceTest {
     void setUp() {
         ObjectProvider<TelegramNotifier> notifierProvider = mock(ObjectProvider.class);
         when(notifierProvider.getIfAvailable()).thenReturn(null);
-        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider);
+        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
     }
 
     private User proUser(String email) {

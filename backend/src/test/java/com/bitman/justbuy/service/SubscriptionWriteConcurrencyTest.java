@@ -92,6 +92,60 @@ class SubscriptionWriteConcurrencyTest {
     }
 
     @Test
+    void onlyConfirmedMatchedDepositsAreCountedAndHistoryIsMemberScoped() {
+        var id = repository.saveAndFlush(new User(UUID.randomUUID() + "@test.local", "first", "hash")).getId();
+        var operator = UUID.randomUUID();
+        var before = subscriptions.ledger().getFirst();
+        subscriptions.applyForSubscription(id, "payer", SubscriptionPlan.SIX_MONTHS);
+        var request = auth.getCurrentUser(id).subscriptionRequestedAt();
+        var stale = new SubscriptionService.Decision(request.minusSeconds(1), SubscriptionPlan.SIX_MONTHS, 150000);
+        var wrong = new SubscriptionService.Decision(request, SubscriptionPlan.SIX_MONTHS, 30000);
+        assertThatThrownBy(() -> subscriptions.approveSubscription(id, operator, stale)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> subscriptions.rejectSubscription(id, operator, stale)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> subscriptions.approveSubscription(id, operator, wrong)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> subscriptions.adminUpdateUser(id, null, null, "PRO", operator)).isInstanceOf(IllegalStateException.class);
+        assertThat(subscriptions.history(id)).hasSize(1);
+        var match = new SubscriptionService.Decision(request, SubscriptionPlan.SIX_MONTHS, 150000);
+        var approval = subscriptions.approveSubscription(id, operator, match);
+        assertThatThrownBy(() -> subscriptions.approveSubscription(id, operator, match)).isInstanceOf(IllegalStateException.class);
+        subscriptions.applyForSubscription(id, "renewal", SubscriptionPlan.MONTHLY);
+        subscriptions.rejectSubscription(id);
+        assertThat(auth.getCurrentUser(id).subscriptionEndDate()).isEqualTo(approval.subscriptionEndDate());
+        subscriptions.applyForSubscription(id, "renewal", SubscriptionPlan.MONTHLY);
+        var renew = new SubscriptionService.Decision(auth.getCurrentUser(id).subscriptionRequestedAt(), SubscriptionPlan.MONTHLY, 30000);
+        subscriptions.approveSubscription(id, operator, renew);
+        subscriptions.revokeSubscription(id, operator);
+        var history = subscriptions.history(id);
+        assertThat(history).extracting("eventType").containsExactly("REVOKED","CONFIRMED","APPLIED","REJECTED","APPLIED","CONFIRMED","APPLIED");
+        assertThat(history.get(1).accessUntil()).isEqualTo(approval.subscriptionEndDate().plusMonths(1));
+        assertThat(history.get(1).amountKrw()).isEqualTo(30000);
+        assertThat(subscriptions.history(operator)).isEmpty();
+        var after = subscriptions.ledger().getFirst();
+        assertThat(after.firstKrw() - before.firstKrw()).isEqualTo(150000);
+        assertThat(after.renewalKrw() - before.renewalKrw()).isEqualTo(30000);
+        assertThat(after.applications() - before.applications()).isEqualTo(3);
+        assertThat(after.rejected() - before.rejected()).isOne();
+        assertThat(subscriptions.ledger()).hasSize(6);
+    }
+
+    @Test
+    void accessGrantAndRollbackCannotInflateTheLedger() {
+        var id = repository.saveAndFlush(new User(UUID.randomUUID() + "@test.local", "first", "hash")).getId();
+        var before = subscriptions.ledger().getFirst();
+        subscriptions.applyForSubscription(id, "payer", SubscriptionPlan.MONTHLY);
+        var match = new SubscriptionService.Decision(auth.getCurrentUser(id).subscriptionRequestedAt(), SubscriptionPlan.MONTHLY, 30000);
+        transaction().executeWithoutResult(status -> {
+            subscriptions.approveSubscription(id, UUID.randomUUID(), match);
+            status.setRollbackOnly();
+        });
+        assertThat(subscriptions.history(id)).hasSize(1);
+        assertThat(auth.getCurrentUser(id).subscription()).isEqualTo("PENDING");
+        subscriptions.approveSubscription(id);
+        assertThat(subscriptions.ledger().getFirst().firstKrw()).isEqualTo(before.firstKrw());
+        assertThat(subscriptions.ledger().getFirst().unconfirmed() - before.unconfirmed()).isOne();
+    }
+
+    @Test
     void registeredMemberCanLoginApplyAndRestorePendingFromCommittedDatabase() {
         // Existing installation: an empty database bootstraps its first account as admin.
         saveMember(SubscriptionStatus.FREE, null);
@@ -113,6 +167,65 @@ class SubscriptionWriteConcurrencyTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> subscriptions.applyForSubscription(member.getId(), "other", SubscriptionPlan.MONTHLY))
             .isInstanceOf(IllegalStateException.class);
         assertThat(auth.getCurrentUser(member.getId()).requestedSubscriptionPlan()).isEqualTo("SIX_MONTHS");
+    }
+
+    @Test
+    void concurrentDepositApprovalsExtendAndCountTheSameRenewalOnlyOnce() throws Exception {
+        LocalDate originalEnd = LocalDate.now(KST).plusDays(7);
+        UUID memberId = saveMember(SubscriptionStatus.PRO, originalEnd).getId();
+        SubscriptionPlan plan = SubscriptionPlan.SIX_MONTHS;
+        subscriptions.applyForSubscription(memberId, "renewal payer", plan);
+        var decision = new SubscriptionService.Decision(
+            auth.getCurrentUser(memberId).subscriptionRequestedAt(), plan, plan.getPrice());
+        var before = subscriptions.ledger().getFirst();
+
+        CountDownLatch firstApproved = new CountDownLatch(1);
+        CountDownLatch commitFirst = new CountDownLatch(1);
+        Future<?> first = workers.submit(() -> transaction().executeWithoutResult(status -> {
+            subscriptions.approveSubscription(memberId, UUID.randomUUID(), decision);
+            firstApproved.countDown();
+            await(commitFirst);
+        }));
+        await(firstApproved);
+
+        CountDownLatch contenderStarted = new CountDownLatch(1);
+        CountDownLatch contenderRead = new CountDownLatch(1);
+        CountDownLatch continueContender = new CountDownLatch(1);
+        observeContenderRead(contenderRead, continueContender);
+        Future<UserDto> contender = workers.submit(() -> {
+            Thread.currentThread().setName("subscription-contender");
+            contenderStarted.countDown();
+            return subscriptions.approveSubscription(memberId, UUID.randomUUID(), decision);
+        });
+        try {
+            await(contenderStarted);
+            // A second operator must wait for the first commit before reading the pending row.
+            assertThat(contenderRead.await(2, TimeUnit.SECONDS)).isFalse();
+            commitFirst.countDown();
+            first.get(10, TimeUnit.SECONDS);
+        } finally {
+            commitFirst.countDown();
+            continueContender.countDown();
+        }
+        assertThatThrownBy(() -> contender.get(10, TimeUnit.SECONDS))
+            .hasCauseInstanceOf(IllegalStateException.class);
+
+        User saved = repository.findById(memberId).orElseThrow();
+        assertThat(saved.getSubscription()).isEqualTo(SubscriptionStatus.PRO);
+        assertThat(saved.getSubscriptionPlan()).isEqualTo(plan);
+        assertThat(saved.getSubscriptionEndDate()).isEqualTo(originalEnd.plusMonths(plan.getMonths()));
+        assertThat(saved.getRequestedSubscriptionPlan()).isNull();
+        var history = subscriptions.history(memberId);
+        assertThat(history).extracting("eventType").containsExactly("CONFIRMED", "APPLIED");
+        assertThat(history.getFirst().amountKrw()).isEqualTo(plan.getPrice());
+        assertThat(history.getFirst().accessUntil()).isEqualTo(saved.getSubscriptionEndDate());
+        var after = subscriptions.ledger().stream()
+            .filter(row -> row.month().equals(before.month())).findFirst().orElseThrow();
+        assertThat(after.renewalCount() - before.renewalCount()).isOne();
+        assertThat(after.renewalKrw() - before.renewalKrw()).isEqualTo(plan.getPrice());
+        assertThat(after.firstCount()).isEqualTo(before.firstCount());
+        assertThat(after.firstKrw()).isEqualTo(before.firstKrw());
+        assertThat(after.unconfirmed()).isEqualTo(before.unconfirmed());
     }
 
     @Test

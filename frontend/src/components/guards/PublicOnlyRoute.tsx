@@ -1,7 +1,7 @@
 import { Navigate, useLocation } from 'react-router-dom'
 import { getStoredToken, useAuth } from '../../contexts/AuthContext'
 import { memberTierOf } from '../../lib/memberTier'
-import { postAuthPath } from '../../lib/subscriptionPlans'
+import { accountEntryPath } from '../../lib/subscriptionPlans'
 import type { ReactNode } from 'react'
 
 function LoadingScreen() {
@@ -24,7 +24,7 @@ export default function PublicOnlyRoute({ children }: { children: ReactNode }) {
     const tier = memberTierOf(user)
     const needsRenewal = tier === 'EXPIRED'
     const routeState = location.state as { renewal?: boolean } | null
-    const target = user.role === 'ADMIN' ? '/' : postAuthPath(location.search, tier === 'ACTIVE', needsRenewal || !!routeState?.renewal, user.subscriptionPlan)
+    const target = user.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, needsRenewal || !!routeState?.renewal, user.subscriptionPlan)
     return (
       <Navigate
         to={target}

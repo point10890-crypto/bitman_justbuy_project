@@ -243,6 +243,28 @@ describe('subscription selection through public auth and renewal pages', () => {
     expect(screen.getByRole('heading', { name: /승인 대기/ })).toBeTruthy()
   })
 
+  it('warns a member when an account renewal ends without an extension', async () => {
+    renderFlow('/my', activeMonthlyUser({ requestedSubscriptionPlan: 'SIX_MONTHS', subscriptionRenewalPending: true }))
+    refreshMock.mockResolvedValue(activeMonthlyUser())
+    fireEvent.click(screen.getByRole('button', { name: '승인 상태 새로고침' }))
+    expect(await screen.findByText(/추가 송금 전에 아래 처리 내역을 확인/)).toBeTruthy()
+    expect(within(screen.getByRole('region', { name: '이용 기간' })).getByText('2099-12-31')).toBeTruthy()
+    expect(applyMock).not.toHaveBeenCalled()
+  })
+
+  it('shows the unchanged period when a renewal closes without an extension', async () => {
+    renderFlow('/subscribe?plan=SIX_MONTHS&renewal=1', activeMonthlyUser({
+      requestedSubscriptionPlan: 'SIX_MONTHS', subscriptionRenewalPending: true,
+    }))
+    refreshMock.mockResolvedValue(activeMonthlyUser())
+    fireEvent.click(screen.getByRole('button', { name: '승인 상태 새로고침' }))
+    expect(await screen.findByRole('heading', { name: '기존 이용 기간이 유지됩니다' })).toBeTruthy()
+    expect(screen.getByText(/다시 송금하지 말고/).textContent).toContain('2099-12-31')
+    expect(screen.getByRole('link', { name: '내 구독 처리 내역 확인' }).getAttribute('href')).toBe('/my')
+    expect(screen.queryByRole('region', { name: '신청 및 입금 정보' })).toBeNull()
+    expect(applyMock).not.toHaveBeenCalled()
+  })
+
   it('opens the app after a pending six-month request is approved, instead of reopening renewal', async () => {
     renderFlow('/subscribe?plan=SIX_MONTHS', freeUser({ subscription: 'pending', requestedSubscriptionPlan: 'SIX_MONTHS' }))
     refreshMock.mockResolvedValue(freeUser({ subscription: 'pro', subscriptionPlan: 'SIX_MONTHS', requestedSubscriptionPlan: undefined, subscriptionEndDate: '2099-12-31', subscriptionApprovedAt: '2026-01-01' }))

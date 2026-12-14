@@ -1,0 +1,62 @@
+.subscription-journal {
+  min-width: 0;
+  color: #eff3f9;
+  background: #121923;
+  border: 1px solid #303c4c;
+  border-radius: 16px;
+  padding: clamp(16px, 3vw, 25px);
+  margin: 18px 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.subscription-journal :is(header, header > div, li, .ledger-total, li div) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.subscription-journal h2 { font-size: 18px; font-weight: 750; margin: 0; }
+.subscription-journal p { font-size: 13px; color: #b0bfd2; line-height: 1.7; margin: 14px 0 0; }
+.subscription-journal .ledger-notice { color: #f4cf56; }
+.subscription-journal :is(button,select) {
+  appearance: auto;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  padding: 9px 12px;
+  min-height: 40px;
+  background: #1c2633;
+  border: 1px solid #43536b;
+  color: #f7f9fc;
+  border-radius: 9px;
+}
+.subscription-journal :focus-visible { outline: 2px solid #f4cf56; outline-offset: 3px; }
+.subscription-journal .ledger-total { margin: 20px 0 16px; justify-content: flex-start; gap: 6px 16px; }
+.ledger-total strong { font-size: clamp(23px, 4vw, 34px); letter-spacing: -.035em; }
+.ledger-total span, .subscription-journal b { color: #82e7c7; font-size: 14px; }
+.ledger-panel dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px 0; border-block: 1px solid #303c4c; }
+.ledger-panel dt, .member-journal :is(time,span) { color: #b0bfd2; font-size: 13px; }
+.ledger-panel dd { font-size: 16px; font-weight: 700; margin: 4px 0 0; }
+.member-journal > button:first-child { display: flex; justify-content: space-between; align-items: center; width: 100%; background: transparent; border: 0; padding: 0; font-size: 17px; font-weight: 700; }
+.member-journal > button:first-child span { color: #f4cf56; }
+.subscription-journal li { border-top: 1px solid #303c4c; padding: 16px 0; font-size: 15px; }
+.subscription-journal li div { flex-direction: column; gap: 5px; align-items: flex-start; }
+.subscription-journal li div + div { align-items: flex-end; }
+.subscription-journal ol { margin: 14px 0; list-style: none; padding: 0; }
+@media (max-width: 640px) {
+  .ledger-panel dl { grid-template-columns: 1fr; gap: 10px; }
+  .ledger-panel dl > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .ledger-panel dd { margin: 0; }
+}
+
+dialog.subscription-journal.history-dialog {
+  width: min(560px, calc(100% - 26px));
+  max-height: 85dvh;
+  margin: auto;
+  overscroll-behavior: contain;
+}
+.history-dialog::backdrop { background: rgb(3 7 14 / 76%); }
+.history-dialog header { position: sticky; top: -1px; z-index: 1; background: #121923; padding-block: 4px; }
+.history-dialog li span { color: #c6d0dd; font-size: 13px; }

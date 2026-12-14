@@ -45,7 +45,8 @@ class RenewalKeepsHistoryTest {
     @BeforeEach
     void setUp() {
         ObjectProvider<TelegramNotifier> notifierProvider = mock(ObjectProvider.class);
-        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider);
+        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
     }
 
     /** 자정 배치가 FREE 로 내린 만료 회원. 종료일·승인일은 보존돼 있다. */

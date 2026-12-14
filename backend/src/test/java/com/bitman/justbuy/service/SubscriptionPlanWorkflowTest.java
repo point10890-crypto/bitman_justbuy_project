@@ -62,7 +62,8 @@ class SubscriptionPlanWorkflowTest {
         user = new User("subscriber@example.com", "subscriber", "hash");
         ReflectionTestUtils.setField(user, "id", userId);
         lenient().when(repository.findByIdForUpdate(userId)).thenReturn(Optional.of(user));
-        service = new SubscriptionService(repository, encoder, notifierProvider);
+        service = new SubscriptionService(repository, encoder, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
         mvc = MockMvcBuilders.standaloneSetup(new SubscriptionController(service))
             .setControllerAdvice(new GlobalExceptionHandler())
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())

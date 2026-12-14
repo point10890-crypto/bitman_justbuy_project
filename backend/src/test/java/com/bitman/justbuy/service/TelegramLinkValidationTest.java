@@ -30,7 +30,8 @@ class TelegramLinkValidationTest {
     @Mock ObjectProvider<TelegramNotifier> notifierProvider;
 
     private SubscriptionService service() {
-        return new SubscriptionService(repository, null, notifierProvider);
+        return new SubscriptionService(repository, null, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
     }
 
     private UUID stubUser() {

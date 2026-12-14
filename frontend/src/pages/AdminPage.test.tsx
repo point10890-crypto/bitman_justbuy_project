@@ -13,6 +13,7 @@ vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ logout: vi.fn() }),
 }))
 vi.mock('../api/authApi', () => ({
+  fetchSubscriptionLedger: vi.fn(async () => []),
   approveSubscription: vi.fn(),
   adminResetPassword: vi.fn(),
   adminUpdateUser: vi.fn(),
@@ -274,8 +275,13 @@ describe('admin member editor preserves concurrent subscription requests', () =>
   it('sends the subscription only when the administrator explicitly changes the selected status', async () => {
     const form = await openEditor()
     vi.mocked(adminUpdateUser).mockResolvedValue({ ...activeMember, subscription: 'FREE' })
+    expect(screen.queryByRole('option', { name: 'PENDING' })).toBeNull()
     fireEvent.change(screen.getByLabelText('등급'), { target: { value: 'FREE' } })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     fireEvent.submit(form)
+    expect(adminUpdateUser).not.toHaveBeenCalled()
+    fireEvent.submit(form)
+    confirm.mockRestore()
 
     await waitFor(() => expect(adminUpdateUser).toHaveBeenCalledWith('admin-upgrade-fixture-token', activeMember.id, {
       name: activeMember.name, email: activeMember.email, subscription: 'FREE',
@@ -374,5 +380,145 @@ describe('admin detected stock evidence quality', () => {
     expect(await section.findByText(/2026년 · 반기 누적 · 연결 · KRW/)).toBeTruthy()
     expect(section.getByText(/영업 현금흐름 123,000,000원 · 반기 누적/)).toBeTruthy()
     expect(refreshAllAnalysis).not.toHaveBeenCalled()
+  })
+})
+
+describe('admin subscription operations', () => {
+  const request = pendingMember({ subscriptionEndDate: '2026-10-18' })
+  const member = (id: string, overrides: Partial<UserDto> = {}) =>
+    pendingMember({ id, email: id + '@example.invalid', name: id, subscription: 'PRO', ...overrides })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-10T15:01:00Z')) // 11 October in Seoul
+    vi.mocked(fetchAllUsers).mockResolvedValue([request])
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([request])
+    vi.mocked(fetchSystemStatus).mockResolvedValue({})
+  })
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('separates seven-day access, subscription history and pending deposits without counting staff', async () => {
+    const first = member('First', {
+      subscription: 'PENDING', subscriptionEndDate: null, subscriptionApprovedAt: null,
+      requestedSubscriptionPlan: 'MONTHLY', depositorName: 'First payer',
+    })
+    const users = [
+      member('Staff', { role: 'ADMIN', subscriptionEndDate: '2026-10-11' }),
+      member('Today', { subscriptionEndDate: '2026-10-11' }), request, first,
+      member('Eight days', { subscriptionEndDate: '2026-10-19' }),
+      member('Unlimited', { subscriptionEndDate: null }),
+      member('Outdated', { subscriptionEndDate: '2026-10-10' }),
+      member('Revoked', { subscription: 'FREE', subscriptionEndDate: '2026-10-11' }),
+      member('Never subscribed', { subscription: 'FREE', subscriptionEndDate: null, subscriptionApprovedAt: null }),
+    ]
+    vi.mocked(fetchAllUsers).mockResolvedValue(users)
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([request, first])
+    render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>)
+    const overview = within(await screen.findByRole('region', { name: '회원 및 구독 현황' }))
+    expect(overview.getByText('8명')).toBeTruthy()
+    expect(overview.getByText('180,000원')).toBeTruthy()
+    expect(overview.getByText('신규 1건')).toBeTruthy()
+    expect(overview.getByText('연장·재구독 1건')).toBeTruthy()
+    fireEvent.click(overview.getByText('7일 이내 만료'))
+    const table = within(await screen.findByRole('table'))
+    expect(table.getAllByRole('row')).toHaveLength(3)
+    expect(table.getByText(request.name)).toBeTruthy()
+    expect(table.getByText('Today')).toBeTruthy()
+    expect(table.queryByText('Staff')).toBeNull()
+    const filters = within(screen.getByRole('group', { name: '회원 상태' }))
+    fireEvent.click(filters.getByText('이용 중 4'))
+    expect(screen.getByText('Unlimited')).toBeTruthy()
+    fireEvent.click(filters.getByText('만료·해제 2'))
+    expect(screen.getByText('Outdated')).toBeTruthy()
+    expect(screen.getByText('Revoked')).toBeTruthy()
+    fireEvent.click(filters.getByText('미구독 1'))
+    expect(screen.getByText('Never subscribed')).toBeTruthy()
+    fireEvent.click(screen.getByText('승인 대기 보기'))
+    fireEvent.click(screen.getByText('신규 1'))
+    expect(screen.getByText('First')).toBeTruthy()
+    expect(screen.queryByText(request.name)).toBeNull()
+    fireEvent.click(screen.getByText('연장·재구독 1'))
+    expect(screen.getByText(request.name)).toBeTruthy()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'payer 150,000' } })
+    expect(screen.getByText(request.name)).toBeTruthy()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'no-match' } })
+    expect(screen.queryByText(request.name)).toBeNull()
+    fireEvent.click(screen.getByText('검색 지우기'))
+    expect(screen.getByText(request.name)).toBeTruthy()
+  })
+
+  async function openApproval() {
+    const row = await renderPendingRow(request)
+    fireEvent.click(row.getByRole('button', { name: '승인' }))
+    return within(screen.getByRole('dialog', { name: '입금 내역 확인' }))
+  }
+
+  it('requires explicit deposit matching, clears confirmation on cancellation and prevents duplicate approval', async () => {
+    const dialog = await openApproval()
+    expect(dialog.getByText('150,000원')).toBeTruthy()
+    const confirm = dialog.getByRole('button', { name: '입금 확인 후 승인' }) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByText('취소'))
+    expect(approveSubscription).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '승인' }))
+    const next = within(screen.getByRole('dialog'))
+    const button = next.getByText('입금 확인 후 승인') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    fireEvent.click(next.getByRole('checkbox'))
+    vi.mocked(approveSubscription).mockImplementationOnce(async () => {
+      const approved = { ...request, subscription: 'PRO' as const }
+      vi.mocked(fetchAllUsers).mockResolvedValue([approved])
+      vi.mocked(fetchPendingSubscriptions).mockResolvedValue([])
+      return approved
+    })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(approveSubscription).toHaveBeenCalledExactlyOnceWith('admin-upgrade-fixture-token', request.id, request)
+    expect(screen.queryByText(request.name)).toBeNull()
+  })
+
+
+  it.each([
+    { requestedSubscriptionPlan: 'MONTHLY' as const },
+    { depositorName: 'New payer' },
+    { subscriptionRequestedAt: '2026-10-11T00:00:01' },
+    { subscriptionEndDate: '2026-11-01' },
+  ])('blocks stale approval after a changed request %j', async changes => {
+    const dialog = await openApproval()
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([{ ...request, ...changes }])
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByText('입금 확인 후 승인'))
+    expect(await screen.findByText(/정보가 변경되어 처리를 중단/)).toBeTruthy()
+    expect(approveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('uses the reviewed snapshot when rejecting a pending request', async () => {
+    const row = await renderPendingRow(request)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.mocked(rejectSubscription).mockResolvedValue({ ...request, subscription: 'PRO' })
+    fireEvent.click(row.getByRole('button', { name: '반려' }))
+    await waitFor(() => expect(rejectSubscription).toHaveBeenCalledExactlyOnceWith('admin-upgrade-fixture-token', request.id, request))
+    expect(approveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('prevents changing pending status through the profile editor', async () => {
+    render(<MemoryRouter initialEntries={['/admin?view=members']}><AdminPage /></MemoryRouter>)
+    fireEvent.click(await screen.findByText('수정'))
+    expect((screen.getByLabelText('등급') as HTMLSelectElement).disabled).toBe(true)
+    expect(screen.getByText('입금 확인')).toBeTruthy()
+  })
+
+  it('distinguishes a failed data load from zero memberships', async () => {
+    vi.mocked(fetchAllUsers).mockRejectedValueOnce(new Error('연결 실패'))
+    render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>)
+    expect(await screen.findByText('연결 실패')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '회원 및 구독 현황' })).toBeNull()
   })
 })

@@ -1,0 +1,67 @@
+.my-page.member-account {
+  --maker-muted: #afbdce;
+  --maker-line: #303c4c;
+  gap: 14px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.member-account :is(.my-profile-card, .my-card) {
+  min-width: 0;
+  background: #151c26;
+  border-radius: 14px;
+  box-shadow: none;
+}
+.member-account .my-card-head h2, .member-account .my-profile-card h1 { font-weight: 750; }
+.member-account .my-profile-card { border: none; background: transparent; padding: 12px 4px; }
+.member-account .my-profile-card p, .member-account .my-card-head p {
+  font-weight: 500; line-height: 1.6; margin-top: 5px;
+}
+.member-account .my-avatar { background: #f4cf56; color: #10141b; }
+.member-account .my-subscription-badge.pro { color: #74e2be; }
+.member-account .my-subscription-badge.pending { color: #f4cf56; }
+.member-account .my-subscription-badge.expired { color: #ffb295; background: #392c2c; }
+.member-account .my-membership { border-color: #495567; }
+.member-account .my-subscription-period { background: #10141b; border: 0; padding: 16px; }
+.member-account .my-subscription-period-value { justify-content: space-between; align-items: center; }
+.member-account .my-subscription-period-value time { font-size: 26px; }
+.member-account .my-subscription-period-value span { color: #e4ebf4; }
+.member-account .member-renewal-hint {
+  padding: 12px 14px; border-left: 3px solid #f4cf56; color: #f5da80; background: #29261e;
+  font-size: 13px; line-height: 1.6; margin-top: 12px;
+}
+.member-account .my-status-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0;
+  margin: 0 0 16px; padding: 12px 0; border-block: 1px solid var(--maker-line);
+}
+.member-account .my-status-grid div { min-height: 0; padding: 3px 6px; background: transparent; border: 0; }
+.member-account .my-status-grid span { font-weight: 500; }
+.member-account .my-status-grid strong { font-weight: 700; font-size: 14px; }
+.member-account .member-unlimited { color: #74e2be; margin-bottom: 14px; font-size: 14px; }
+.member-account .my-primary-button, .member-account .my-form button {
+  min-height: 46px; padding: 12px 16px; background: #253142; border: 1px solid #435670;
+  color: #e4ebf4; font-weight: 700; width: 100%;
+}
+.member-account .my-membership .my-primary-button:not(.subscription-manage-button) {
+  color: #10141b; background: #f4cf56; border-color: transparent;
+}
+.member-account .my-primary-button:disabled { opacity: .55; }
+.member-account .my-field { display: grid; gap: 7px; font-size: 13px; margin: 16px 0 12px; }
+.member-account .my-field input {
+  min-height: 46px; padding: 10px 12px; border-radius: 8px; background: #10141b;
+  font-size: 16px; width: 100%; border: 1px solid #435670;
+}
+.member-account .my-form input { font-size: 16px; }
+.member-account .my-form-message, .member-account .my-message {
+  font-size: 14px; color: #e4ebf4; background: #1d2a39; border: 0; border-radius: 8px; padding: 12px;
+}
+.member-account .member-home-link {
+  display: grid; place-items: center; min-height: 44px; margin-top: 8px;
+  color: #8ddcc4; text-decoration: underline; text-underline-offset: 4px; font-size: 14px;
+}
+.member-account :is(a, button, input, summary):focus-visible { outline: 2px solid #f4cf56; outline-offset: 3px; }
+@media (max-width: 400px) {
+  .member-account .my-status-grid { grid-template-columns: 1fr; gap: 6px; }
+  .member-account .my-status-grid div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .member-account .my-status-grid strong { margin: 0; }
+  .member-account .my-status-grid span { flex-shrink: 0; }
+}

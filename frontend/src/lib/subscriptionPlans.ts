@@ -1,3 +1,4 @@
+import type { MemberTier } from './memberTier'
 import type { SubscriptionPlanDto, SubscriptionPlanId } from '../api/authApi'
 
 export const SUBSCRIPTION_PLANS: readonly SubscriptionPlanDto[] = [
@@ -33,6 +34,12 @@ export function subscribePath(plan: SubscriptionPlanId = 'MONTHLY', renewal = fa
 export function authPath(page: 'login' | 'register', plan?: SubscriptionPlanId, renewal = false) {
   if (!plan) return `/${page}${renewal ? '?renewal=1' : ''}`
   return `/${page}?plan=${plan}${renewal ? '&renewal=1' : ''}`
+}
+
+/** A plan selection takes priority. New members without purchase intent can explore the masked home. */
+export function accountEntryPath(search: string, tier: MemberTier, renewal = false, defaultPlan?: SubscriptionPlanId) {
+  if (tier === 'NONE' && !renewal && !new URLSearchParams(search).has('plan') && new URLSearchParams(search).get('renewal') !== '1') return '/'
+  return postAuthPath(search, tier === 'ACTIVE', renewal || tier === 'EXPIRED', defaultPlan)
 }
 
 export function postAuthPath(search: string, activeMember: boolean, renewal = false, defaultPlan?: SubscriptionPlanId) {

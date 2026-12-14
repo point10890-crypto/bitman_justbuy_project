@@ -3,6 +3,7 @@ package com.bitman.justbuy.controller;
 import com.bitman.justbuy.dto.SubscriptionApplyRequest;
 import com.bitman.justbuy.dto.SubscriptionPlanDto;
 import com.bitman.justbuy.dto.UserDto;
+import com.bitman.justbuy.entity.SubscriptionEvent;
 import com.bitman.justbuy.entity.SubscriptionPlan;
 import com.bitman.justbuy.service.SubscriptionService;
 import jakarta.validation.Valid;
@@ -27,6 +28,12 @@ public class SubscriptionController {
     @GetMapping("/plans")
     public List<SubscriptionPlanDto> plans() {
         return Arrays.stream(SubscriptionPlan.values()).map(SubscriptionPlanDto::from).toList();
+    }
+
+    @GetMapping("/history")
+    public ResponseEntity<List<SubscriptionEvent.History>> history(@AuthenticationPrincipal UUID userId) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(subscriptionService.history(userId));
     }
 
     @PostMapping("/apply")

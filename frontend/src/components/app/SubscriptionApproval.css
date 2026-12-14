@@ -1,0 +1,8 @@
+.subscription-approval { margin: 18px 0 12px; }
+.subscription-approval button {
+  width: 100%; min-height: 48px; padding: 10px 14px;
+  border: 0; border-radius: 9px; background: #f4cf56; color: #10141b;
+  font-size: 15px; font-weight: 750; cursor: pointer;
+}
+.subscription-approval button:disabled { opacity: .62; cursor: default; }
+.subscription-approval p { margin: 9px 0 0; color: #afbdce; font-size: 13px; line-height: 1.6; text-align: center; }

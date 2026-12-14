@@ -208,6 +208,18 @@ describe('authentication recovery and response ownership', () => {
     expectLoggedOut()
   })
 
+  it('reports a failed fresh read for checkout without logging out a cached session', async () => {
+    await readySession()
+    vi.mocked(fetchCurrentUser).mockRejectedValueOnce(new Error('network offline'))
+    await act(async () => {
+      const background = auth.refreshUser()
+      const checkout = auth.refreshUser({ requireFresh: true })
+      await expect(checkout).rejects.toThrow('회원 정보를 확인할 수 없습니다')
+      await expect(background).resolves.toBeUndefined()
+    })
+    expect(account()?.id).toBe('fixture-A')
+  })
+
   it('retains the new account when an old account refresh and its 401 arrive late', async () => {
     await readySession()
     const oldRead = deferred<UserDto>()

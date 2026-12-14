@@ -69,3 +69,69 @@
 .bm-guides a:hover, .bm-questions summary:hover, .bm-questions summary::marker { color: #efd474; }
 .bm-questions details p { max-width: 46em; color: #c6cfd9; font-size: 16px; line-height: 1.85; padding-bottom: 24px; }
 .bm-questions > a { display: inline-block; margin-top: 25px; color: #efd474; text-decoration: underline; text-underline-offset: 4px; }
+/* Public membership entrance */
+.member-landing { background: #0b1017; color: #f1f5fb; }
+.member-landing .bm-landing-nav { background: #0b1017ef; padding-inline: max(5%, (100vw - 1160px) / 2); border-color: #242c36; }
+.member-landing .bm-landing-nav .bm-plan-button:last-child { background: #25303c; border-color: #465569; }
+.bm-landing.member-landing .bm-hero { width: min(90%,1160px); min-height: 525px; padding: 46px 0; gap: 28px; }
+.member-landing .agent-landing-mascot::before { background: radial-gradient(ellipse, #2d3540 10%, #151d28 66%, #121924 68%); width: 87%; border-color: #435060; }
+.member-landing .agent-landing-mascot .bitman-mascot { max-width: 395px; }
+.member-landing .bm-eyebrow { color: #efd275; background: none; border: none; padding: 0; font-size: 15px; }
+.member-landing .bm-hero h1 { font-size: clamp(38px,4.9vw,64px); margin: 8px 0 16px; letter-spacing: -.055em; }
+.member-landing .bm-hero-desc { font-size: clamp(16px,1.6vw,20px); max-width: 27em; color: #c4cfde; line-height: 1.7; text-wrap: pretty; }
+.member-landing .bm-hero-actions a { font-size: 16px; border-radius: 11px; padding-inline: 22px; }
+.member-landing .preview-disclosure { color: #b2bfce; font-size: 13px; margin-top: 16px; line-height: 1.8; }
+.member-landing a.bm-search-example { margin-top: 10px; }
+.member-landing .bm-section, .bm-landing.member-landing .bm-plan-pricing, .member-landing .bm-footer { width: min(90%,1160px); margin: 0 auto; }
+.member-landing .bm-section { padding: clamp(36px, 5vw, 70px) 0; border-color: #2c3541; }
+.member-landing .bm-section h2 { font-size: clamp(24px,3.1vw,36px); line-height: 1.38; letter-spacing: -.04em; font-weight: 760; }
+.member-landing .walkthrough { display: grid; grid-template-columns: 1fr 1.27fr; gap: 5%; align-items: center; scroll-margin-top: 66px; }
+.walkthrough p { font-size: 15px; color: #b8c5d5; margin-top: 14px; line-height: 1.75; }
+.walkthrough a, .member-landing .bm-footer a { display: inline-block; color: #f4cf56; text-decoration: underline; text-underline-offset: 5px; font-size: 14px; margin-top: 18px; }
+.walkthrough-search { background: #151e2a; padding: clamp(16px, 3vw, 32px); border-radius: 16px; border: 1px solid #344153; }
+.walkthrough-search [role=group], .walkthrough-search ul { display: flex; flex-wrap: wrap; gap: 8px; }
+.walkthrough-search button { border: 1px solid #43536a; padding: 9px 13px; border-radius: 20px; color: #d7e0ee; font-size: 14px; font-weight: 620; }
+.walkthrough-search button[aria-pressed=true] { color: #f8d65c; background: #373222; border-color: #977e32; }
+.walkthrough-search h3 { margin: 24px 0 12px; line-height: 1.45; font-size: clamp(18px,2vw,24px); letter-spacing: -.035em; font-weight: 730; }
+.walkthrough-search li { list-style: none; color: #8ae7ca; font-size: 14px; font-weight: 650; }
+.walkthrough-search li + li::before { content: '+'; color: #8a9bb0; margin-right: 8px; }
+.member-landing .bm-feature-grid article, .member-landing .bm-flow div { background: none; padding: 14px 16px 14px 0; min-height: 0; border: 0; }
+.member-landing .bm-feature-grid h3, .member-landing .bm-flow strong { color: #efd275; font-size: 20px; font-weight: 730; }
+.member-landing .bm-feature-grid p { font-weight: 470; color: #bac8da; font-size: 15px; line-height: 1.65; }
+.member-landing .bm-flow div { gap: 12px; flex-direction: row; align-items: center; }
+.member-landing .bm-flow span { font-size: 16px; }
+.member-landing .bm-footer { padding: 24px 0 45px; gap: 14px; flex-wrap: wrap; align-items: center; }
+.member-landing .bm-footer a { margin-top: 0; }
+@media (max-width: 800px) {
+  .member-landing .walkthrough { grid-template-columns: 1fr; gap: 24px; }
+  .member-landing .bm-hero-actions { display: flex; gap: 10px; }
+  .member-landing .bm-hero-actions a { width: auto; padding-inline: 14px; font-size: 14px; }
+  .member-landing .bm-landing-nav { padding-inline: 12px; }
+  .member-landing .bm-hero-copy { min-width: 0; }
+}
+@media (max-width: 600px) {
+  .bm-landing.member-landing .bm-hero { padding: 22px 0 32px; min-height: 0; gap: 12px; }
+  .member-landing .agent-landing-mascot .bitman-mascot { width: 172px; }
+  .member-landing .agent-landing-mascot::before { width: 156px; }
+  .member-landing .bm-hero h1 { font-size: clamp(30px,8.5vw,38px); }
+  .member-landing .bm-hero-desc { font-size: 15px; }
+  .member-landing .bm-hero-actions a:first-child { flex: 1 1 auto; }
+  .member-landing .bm-feature-grid { gap: 0; }
+  .member-landing .bm-flow { grid-template-columns: 1fr 1fr; }
+  .member-landing .bm-flow div { padding-right: 0; gap: 6px; }
+  .member-landing .bm-flow span { font-size: 14px; }
+  .walkthrough-search button { font-size: 13px; padding: 9px 11px; }
+  .walkthrough-search p { font-size: 14px; }
+}
+
+@media (max-width: 420px) {
+  .member-landing .bm-landing-nav .bitman-logo-copy strong {
+    max-width: 100%;
+    font-size: clamp(13px, 4vw, 16px);
+    letter-spacing: -.035em;
+  }
+  .member-landing .bm-landing-nav .bitman-logo-copy small { max-width: 100%; font-size: 8px; }
+}
+@media (max-width: 340px) {
+  .member-landing .bm-landing-nav .bitman-logo-copy small { display: none; }
+}

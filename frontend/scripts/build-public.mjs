@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createServer } from 'vite'
 
+const output = process.argv.includes('--rehearsal') ? 'node_modules/.vite/bitman-commerce-preview' : 'dist'
+
 // Vite loads the same TSX, CSS imports and router used by the client. No HTTP listener.
 const server = await createServer({
   configFile: false,
@@ -12,10 +14,10 @@ const server = await createServer({
 })
 try {
   const { publicFiles } = await server.ssrLoadModule('/src/discovery/render.tsx')
-  const shell = await readFile('dist/index.html', 'utf8')
-  const installer = await readFile('dist/install.html', 'utf8')
+  const shell = await readFile(join(output, 'index.html'), 'utf8')
+  const installer = await readFile(join(output, 'install.html'), 'utf8')
   for (const [file, contents] of publicFiles(shell, installer)) {
-    const dest = join('dist', file)
+    const dest = join(output, file)
     await mkdir(dirname(dest), { recursive: true })
     await writeFile(dest, contents)
     console.log(dest)

@@ -38,7 +38,32 @@ class SubscriptionWorkflowServiceTest {
     void setUp() {
         ObjectProvider<TelegramNotifier> notifierProvider = mock(ObjectProvider.class);
         lenient().when(notifierProvider.getIfAvailable()).thenReturn(null);
-        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider);
+        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
+    }
+
+    @Test
+    void manualChangesCannotCreateAnApplicationOrCountAMissingDepositor() {
+        UUID memberId = UUID.randomUUID();
+        UUID operator = UUID.randomUUID();
+        User user = new User("fixture@example.invalid", "fixture", "hash");
+        user.setSubscription(SubscriptionStatus.PRO);
+        LocalDate paidUntil = LocalDate.now().plusMonths(2);
+        user.setSubscriptionEndDate(paidUntil);
+        when(userRepository.findByIdForUpdate(memberId)).thenReturn(Optional.of(user));
+
+        assertThatThrownBy(() -> service.adminUpdateUser(memberId, null, null, "PENDING", operator))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("회원이 이용권을 신청");
+        assertThat(user.getSubscriptionEndDate()).isEqualTo(paidUntil);
+        user.setSubscription(SubscriptionStatus.PENDING);
+        user.setSubscriptionRequestedAt(LocalDateTime.now());
+        user.setDepositorName("  ");
+        var decision = new SubscriptionService.Decision(user.getSubscriptionRequestedAt(),
+            com.bitman.justbuy.entity.SubscriptionPlan.MONTHLY, 30000);
+        assertThatThrownBy(() -> service.approveSubscription(memberId, operator, decision))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("입금자명");
+        assertThat(user.getSubscription()).isEqualTo(SubscriptionStatus.PENDING);
+        assertThat(user.getSubscriptionEndDate()).isEqualTo(paidUntil);
     }
 
     @Test

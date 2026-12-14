@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import { Link, Navigate } from 'react-router-dom'
 import { PWAInstallPrompt } from '../components/app/PWAInstallPrompt'
 import { useAuth } from '../contexts/AuthContext'
 import { AgentMascot } from '../components/app/AgentMascot'
 import { formatWon, SUBSCRIPTION_PLANS, subscribePath } from '../lib/subscriptionPlans'
-import { guides, questions, install, landing } from '../discovery/site'
+import { guides, questions, install } from '../discovery/site'
 import './LandingPage.css'
 
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
@@ -16,6 +17,34 @@ const featureCards = [
   { title: '종가매매', desc: '장 마감 전 포착된 종목과 별도 관찰·순위 후보를 구분해 봅니다.' },
   { title: 'AI 요약', desc: '종목이 포착된 이유와 주의점을 읽고, 실제 관측값과 비교합니다.' },
 ]
+
+const examples = [
+  { name: '수급', query: '외국인 기관 쌍끌이 매수 종목', checks: ['외국인 순매수', '기관 순매수'], note: '두 투자 주체의 순매수를 각각 확인합니다. 한쪽 자료가 비어 있다면 쌍끌이로 단정할 수 없습니다.' },
+  { name: '거래대금', query: '코스피 거래대금 100억원 이상', checks: ['코스피', '거래대금 100억 원 이상'], note: '주식 수를 세는 거래량과 거래된 금액을 합산하는 거래대금을 구분해 결과를 읽습니다.' },
+  { name: '기술적 분석', query: '20일선 돌파, 거래량 1.5배 이상 5개', checks: ['20일선 돌파', '거래량 1.5배 이상', '최대 5개'], note: '가격이 이동평균선을 넘어선 시점과 거래량 조건을 함께 살핍니다. 일봉 조건은 최근 확정 종가를 기준으로 봅니다.' },
+]
+
+function SearchWalkthrough({ staticPage }: { staticPage: boolean }) {
+  const [index, select] = useState(0)
+  const example = examples[index]
+  return <section className="bm-section walkthrough" id="example" aria-labelledby="example-title">
+    <div>
+      <h2 id="example-title">검색 한 줄에 담긴 조건을<br />직접 확인해 보세요.</h2>
+      <p>보고 싶은 기준을 고르면 문장을 어떻게 읽는지 보여드립니다. 실제 종목 조회가 발생하지 않는 사용 예시입니다.</p>
+      <a href={guides.search.path}>검색 예시와 결과 해석 읽기</a>
+    </div>
+    <div className="walkthrough-search">
+      {!staticPage && <div role="group" aria-label="검색 예시 선택">
+        {examples.map((item, i) => <button key={item.name} type="button" aria-pressed={i === index} onClick={() => select(i)}>{item.name}</button>)}
+      </div>}
+      <div aria-live="polite" aria-atomic="true">
+        <h3>{example.query}</h3>
+        <ul>{example.checks.map(item => <li key={item}>{item}</li>)}</ul>
+        <p>{example.note}</p>
+      </div>
+    </div>
+  </section>
+}
 
 export default function LandingPage() {
   const { user, isLoading } = useAuth()
@@ -30,7 +59,7 @@ export default function LandingPage() {
 // The pre-rendered version uses ordinary links until browser controls are ready.
 export function LandingContent({ staticPage = false }: { staticPage?: boolean }) {
   return (
-    <main id="top" className="bm-landing agent-landing with-public-contact">
+    <main id="top" className="bm-landing agent-landing member-landing">
       <nav className="bm-landing-nav">
         <a className="bitman-logo-lockup" href="#top">
           <span className="bitman-logo-mark">
@@ -58,30 +87,28 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
             {staticPage
               ? <img className="bitman-mascot" src="/images/bitman-agent-v1.png" alt="BitMan의 금색 로봇" width="1280" height="1280" />
               : <AgentMascot />}
-            <span>나의 AI 분석 파트너, BitMan</span>
+
           </div>
         </div>
 
         <div className="bm-hero-copy">
           <p className="bm-eyebrow">국내 주식 AI 조건검색</p>
           <h1>BitMan 오늘 뭐사?</h1>
-          <p className="bm-hero-desc">{landing.description}</p>
+          <p className="bm-hero-desc">거래대금과 수급으로 국내 주식 후보를 찾고, 왜 포착됐는지 시세·공시와 AI 요약을 함께 확인하세요.</p>
           <div className="bm-hero-actions">
-            <a href="#pricing">구독 플랜 보기</a>
-            {staticPage ? <a href={install.path}>앱 설치하기</a> : (
-              <PWAInstallPrompt variant="hero-button" className="bm-install-button" showWhenDismissed label="앱 설치하기" />
-            )}
-            <Link to="/register">무료 회원가입</Link>
+            <Link to="/register">무료 가입하고 둘러보기</Link>
+            <a href="#pricing">이용권 비교</a>
           </div>
-          <a className="bm-search-example" href={guides.search.path}>
-            <span>“급등 후 눌림목 반등 종목”</span> 검색 예시 보기
-          </a>
+          <p className="preview-disclosure">가입 시 종목명·가격이 가려진 미리보기를 제공합니다.<br />전체 분석은 1개월 {formatWon(SUBSCRIPTION_PLANS[0].price)}부터 이용할 수 있습니다.</p>
+          <a className="bm-search-example" href="#example">가입 없이 조건검색 예시 보기</a>
         </div>
       </section>
 
+      <SearchWalkthrough staticPage={staticPage} />
+
       <section className="bm-section" id="features">
         <div className="bm-section-head">
-          <p>핵심 기능</p>
+
           <h2>어떤 기준으로 종목을 찾을 수 있나요?</h2>
         </div>
         <div className="bm-feature-grid">
@@ -108,21 +135,21 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
 
       <section className="bm-section bm-flow-section">
         <div className="bm-section-head">
-          <p>사용 흐름</p>
-          <h2>이용권을 선택하고, 오늘 포착된 종목을 확인하세요</h2>
+
+          <h2>전체 분석은 이렇게 시작하세요</h2>
         </div>
         <div className="bm-flow">
-          <div><strong>1</strong><span>플랜 선택</span></div>
-          <div><strong>2</strong><span>무료 가입 · 로그인</span></div>
+          <div><strong>1</strong><span>무료 가입 · 로그인</span></div>
+          <div><strong>2</strong><span>이용 기간 선택</span></div>
           <div><strong>3</strong><span>입금 · 구독 신청</span></div>
-          <div><strong>4</strong><span>승인 후 전체 공개</span></div>
+          <div><strong>4</strong><span>승인 후 분석 시작</span></div>
         </div>
       </section>
 
       <section className="bm-pricing bm-plan-pricing" id="pricing">
         <div className="bm-plan-intro">
           <h2>나에게 맞는 이용 기간을 선택하세요</h2>
-          <p>두 이용권 모두 전체 종목, AI 요약과 종목 알림이를 제공합니다. 선택한 플랜은 가입 후에도 이어집니다.</p>
+          <p>두 이용권 모두 포착 종목과 검출 근거, AI 요약, 성과 기록을 제공합니다. 차이는 이용 기간과 납부 금액입니다.</p>
         </div>
         <div className="bm-plan-grid">
           {SUBSCRIPTION_PLANS.map(plan => (
@@ -150,13 +177,11 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
       </section>
 
       <footer className="bm-footer">
+        <a href={KAKAO_URL} target="_blank" rel="noreferrer">카카오톡 문의</a>
         <strong>BitMan 오늘 뭐사? AI 조건검색기</strong>
         <span>본 서비스는 투자 참고 정보를 제공하며 투자 판단과 책임은 본인에게 있습니다.</span>
       </footer>
-      <a className="public-contact-bottom" href={KAKAO_URL} target="_blank" rel="noreferrer">
-        <span className="kakao-nav-mark">톡</span>
-        <strong>카카오톡 문의</strong>
-      </a>
+
     </main>
   )
 }

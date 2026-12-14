@@ -1,6 +1,11 @@
 package com.bitman.justbuy.service;
 
 import com.bitman.justbuy.dto.UserDto;
+import com.bitman.justbuy.entity.SubscriptionEvent;
+import com.bitman.justbuy.entity.SubscriptionEvent.Action;
+import com.bitman.justbuy.repository.SubscriptionEventRepository;
+import java.time.YearMonth;
+import java.util.Objects;
 import com.bitman.justbuy.entity.Role;
 import com.bitman.justbuy.entity.SubscriptionPlan;
 import com.bitman.justbuy.entity.SubscriptionStatus;
@@ -32,6 +37,7 @@ public class SubscriptionService {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     private final UserRepository userRepository;
+    private final SubscriptionEventRepository events;
     private final PasswordEncoder passwordEncoder;
     private final org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider;
 
@@ -45,7 +51,9 @@ public class SubscriptionService {
 
     public SubscriptionService(UserRepository userRepository,
                                PasswordEncoder passwordEncoder,
-                               org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider) {
+                               org.springframework.beans.factory.ObjectProvider<TelegramNotifier> telegramNotifierProvider,
+                               SubscriptionEventRepository events) {
+        this.events = events;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.telegramNotifierProvider = telegramNotifierProvider;
@@ -64,6 +72,7 @@ public class SubscriptionService {
         if (user.getRole() == Role.ADMIN) {
             throw new IllegalStateException("관리자 계정은 항상 PRO이므로 입금 및 연장 신청이 필요하지 않습니다.");
         }
+        boolean renewal = hasSubscriptionHistory(user);
         SubscriptionStatus previousStatus = user.getSubscription();
         String normalizedDepositorName = depositorName == null ? "" : depositorName.trim();
         if (normalizedDepositorName.isBlank()) {
@@ -102,8 +111,8 @@ public class SubscriptionService {
             }
         }
         userRepository.save(user);
-        log.info("Subscription applied: userId={}, depositor={}, previousStatus={}",
-            userId, normalizedDepositorName, previousStatus);
+        journal(user, null, Action.APPLIED, requestedPlan, renewal, user.getSubscriptionRequestedAt());
+        log.info("Subscription applied: userId={}, previousStatus={}", userId, previousStatus);
 
         // 관리자 텔레그램 알림 (실패해도 신청 자체는 성공 처리)
         try {
@@ -235,8 +244,78 @@ public class SubscriptionService {
         return requestedAt != null ? requestedAt : user.getCreatedAt();
     }
 
+    // A legacy approval changes access, but only a matched deposit counts toward receipts.
+    public record Decision(LocalDateTime requestedAt, SubscriptionPlan plan, Integer confirmedKrw) {}
+
+    private static SubscriptionPlan pendingPlan(User user) {
+        return Objects.requireNonNullElse(user.getRequestedSubscriptionPlan(), SubscriptionPlan.MONTHLY);
+    }
+
+    private static void verifyDecision(User user, Decision decision, boolean approve) {
+        if (decision == null) return;
+        if (decision.plan() != pendingPlan(user)
+                || !Objects.equals(user.getSubscriptionRequestedAt(), decision.requestedAt())) {
+            throw new IllegalStateException("신청 내역이 변경되었습니다. 새로고침 후 다시 확인해 주세요.");
+        }
+        if (approve && (user.getDepositorName() == null || user.getDepositorName().isBlank())) {
+            throw new IllegalStateException("입금자명이 없는 신청은 입금을 확인할 수 없습니다. 신청 내역을 확인해 주세요.");
+        }
+        if (approve && !Objects.equals(decision.confirmedKrw(), pendingPlan(user).getPrice())) {
+            throw new IllegalArgumentException("플랜 가격과 입금 확인 금액이 일치하지 않습니다.");
+        }
+    }
+
+    private void journal(User user, UUID operator, Action action, SubscriptionPlan plan, boolean renewal,
+                         LocalDateTime requestedAt) {
+        events.save(new SubscriptionEvent(user.getId(), operator, action, plan, renewal, requestedAt,
+                LocalDateTime.now(KST), user.getSubscriptionEndDate()));
+    }
+
+    public List<SubscriptionEvent.History> history(UUID memberId) {
+        return events.findTop20ByMemberIdOrderByIdDesc(Objects.requireNonNull(memberId))
+            .stream().map(SubscriptionEvent::history).toList();
+    }
+
+    public record Month(String month, long applications, long firstCount, long renewalCount,
+                        long firstKrw, long renewalKrw, long rejected, long unconfirmed) {}
+
+    public List<Month> ledger() {
+        YearMonth now = YearMonth.now(KST);
+        var rows = events.totals(now.minusMonths(5).toString(), now.toString());
+        var months = new java.util.ArrayList<Month>();
+        for (int i = 0; i < 6; i++) {
+            String month = now.minusMonths(i).toString();
+            long applications = 0, first = 0, renewals = 0, firstKrw = 0, renewalKrw = 0, rejected = 0, other = 0;
+            for (var row : rows) {
+                if (!month.equals(row.getPeriodKey())) continue;
+                switch (Action.valueOf(row.getEventType())) {
+                    case APPLIED -> applications += row.getEntries();
+                    case REJECTED -> rejected += row.getEntries();
+                    case APPROVED -> other += row.getEntries();
+                    case CONFIRMED -> {
+                        if (row.getRenewal()) {
+                            renewals += row.getEntries();
+                            renewalKrw += row.getAmount();
+                        } else {
+                            first += row.getEntries();
+                            firstKrw += row.getAmount();
+                        }
+                    }
+                    default -> { /* Access changes do not prove a payment. */ }
+                }
+            }
+            months.add(new Month(month, applications, first, renewals, firstKrw, renewalKrw, rejected, other));
+        }
+        return months;
+    }
+
     @Transactional
     public UserDto approveSubscription(UUID userId) {
+        return approveSubscription(userId, null, null);
+    }
+
+    @Transactional
+    public UserDto approveSubscription(UUID userId, UUID operator, Decision decision) {
         User user = userRepository.findByIdForUpdate(userId)
             .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다."));
 
@@ -248,8 +327,13 @@ public class SubscriptionService {
             throw new IllegalStateException("승인 대기 상태가 아닙니다.");
         }
 
+        verifyDecision(user, decision, true);
+        boolean renewal = hasSubscriptionHistory(user);
+        LocalDateTime requestedAt = user.getSubscriptionRequestedAt();
         approvePendingPlan(user);
         userRepository.save(user);
+        journal(user, operator, decision == null ? Action.APPROVED : Action.CONFIRMED,
+                user.getSubscriptionPlan(), renewal, requestedAt);
         log.info("Subscription approved: userId={}", userId);
 
         return UserDto.from(user);
@@ -261,8 +345,7 @@ public class SubscriptionService {
         LocalDate baseDate = user.getSubscriptionEndDate() != null && !user.getSubscriptionEndDate().isBefore(today)
             ? user.getSubscriptionEndDate()
             : today;
-        SubscriptionPlan approvedPlan = user.getRequestedSubscriptionPlan() == null
-            ? SubscriptionPlan.MONTHLY : user.getRequestedSubscriptionPlan();
+        SubscriptionPlan approvedPlan = pendingPlan(user);
 
         user.setSubscription(SubscriptionStatus.PRO);
         user.setSubscriptionEndDate(baseDate.plusMonths(approvedPlan.getMonths()));
@@ -274,6 +357,11 @@ public class SubscriptionService {
 
     @Transactional
     public UserDto rejectSubscription(UUID userId) {
+        return rejectSubscription(userId, null, null);
+    }
+
+    @Transactional
+    public UserDto rejectSubscription(UUID userId, UUID operator, Decision decision) {
         User user = userRepository.findByIdForUpdate(userId)
             .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다."));
 
@@ -286,6 +374,9 @@ public class SubscriptionService {
             throw new IllegalStateException("승인 대기 상태가 아닙니다.");
         }
 
+        verifyDecision(user, decision, false);
+        journal(user, operator, Action.REJECTED, pendingPlan(user), hasSubscriptionHistory(user),
+                user.getSubscriptionRequestedAt());
         user.setDepositorName(null);
         user.setSubscriptionRequestedAt(null);
         user.setRequestedSubscriptionPlan(null);
@@ -312,6 +403,11 @@ public class SubscriptionService {
 
     @Transactional
     public UserDto revokeSubscription(UUID userId) {
+        return revokeSubscription(userId, null);
+    }
+
+    @Transactional
+    public UserDto revokeSubscription(UUID userId, UUID operator) {
         User user = userRepository.findByIdForUpdate(userId)
             .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다."));
 
@@ -330,6 +426,7 @@ public class SubscriptionService {
         user.setSubscriptionEndDate(LocalDate.now(KST));
         user.setSubscriptionRequestedAt(null);
         userRepository.save(user);
+        journal(user, operator, Action.REVOKED, user.getSubscriptionPlan(), false, null);
         log.info("Subscription revoked: userId={}", userId);
 
         return UserDto.from(user);
@@ -340,6 +437,11 @@ public class SubscriptionService {
     /** 관리자: 회원 정보 수정 (이름, 이메일, 구독상태) */
     @Transactional
     public UserDto adminUpdateUser(UUID userId, String name, String email, String subscription) {
+        return adminUpdateUser(userId, name, email, subscription, null);
+    }
+
+    @Transactional
+    public UserDto adminUpdateUser(UUID userId, String name, String email, String subscription, UUID operator) {
         User user = userRepository.findByIdForUpdate(userId)
             .orElseThrow(() -> new IllegalArgumentException("사용자를 찾을 수 없습니다."));
 
@@ -368,6 +470,12 @@ public class SubscriptionService {
                 throw new IllegalStateException("관리자 계정은 항상 PRO 상태여야 합니다.");
             }
             boolean statusChanged = newStatus != user.getSubscription();
+            if (operator != null && statusChanged && newStatus == SubscriptionStatus.PENDING) {
+                throw new IllegalStateException("승인 대기 상태는 회원이 이용권을 신청할 때만 생성됩니다.");
+            }
+            if (operator != null && statusChanged && user.getSubscription() == SubscriptionStatus.PENDING) {
+                throw new IllegalStateException("대기 중인 신청은 승인 또는 반려 메뉴에서 처리해 주세요.");
+            }
             if (user.getRole() != Role.ADMIN && user.getSubscription() == SubscriptionStatus.PENDING
                     && newStatus == SubscriptionStatus.PRO) {
                 approvePendingPlan(user);
@@ -404,6 +512,7 @@ public class SubscriptionService {
                     }
                 }
             }
+            if (statusChanged) journal(user, operator, Action.ADJUSTED, user.getSubscriptionPlan(), false, null);
         }
 
         userRepository.save(user);
@@ -528,7 +637,7 @@ public class SubscriptionService {
                 User user = userRepository.findByIdForUpdate(userId).orElse(null);
                 if (user == null) continue;
                 if (user.getRole() == Role.ADMIN) {
-                    log.warn("[Subscription] 관리자 계정은 만료 처리에서 제외: userId={}, email={}", user.getId(), user.getEmail());
+                    log.warn("[Subscription] 관리자 계정은 만료 처리에서 제외: userId={}", user.getId());
                     continue;
                 }
                 if (user.getSubscription() != SubscriptionStatus.PRO
@@ -539,8 +648,8 @@ public class SubscriptionService {
                 // "구독한 적 없는 회원"을 구분할 수 없어 재구독 안내를 못 한다.
                 // 접근 권한은 subscription 상태(FREE)가 막으므로 남겨도 안전하다.
                 userRepository.save(user);
-                log.info("[Subscription] 만료 처리: userId={}, email={}, 종료일={}",
-                    user.getId(), user.getEmail(), user.getSubscriptionEndDate());
+                journal(user, null, Action.EXPIRED, user.getSubscriptionPlan(), false, null);
+                log.info("[Subscription] 만료 처리: userId={}, 종료일={}", user.getId(), user.getSubscriptionEndDate());
                 ok++;
             } catch (Exception e) {
                 // 단일 유저 실패가 전체 배치를 중단시키지 않도록 격리

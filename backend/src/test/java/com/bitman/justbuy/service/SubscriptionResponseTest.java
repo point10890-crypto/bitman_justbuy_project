@@ -41,7 +41,8 @@ class SubscriptionResponseTest {
 
         ObjectProvider<TelegramNotifier> provider = mock(ObjectProvider.class);
         TelegramNotifier notifier = mock(TelegramNotifier.class);
-        SubscriptionService service = new SubscriptionService(users, passwords, provider);
+        SubscriptionService service = new SubscriptionService(users, passwords, provider,
+            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         Runnable block = () -> {
