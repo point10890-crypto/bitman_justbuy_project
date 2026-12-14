@@ -11,15 +11,15 @@
 .agent-landing .bm-hero h1 { font-size: clamp(34px, 4.2vw, 54px); line-height: 1.3; letter-spacing: -.055em; font-weight: 800; color: #f6f3e9; }
 .agent-landing .bm-eyebrow { background: #27251b; color: #e6ce82; font-size: 12px; font-weight: 650; border: 1px solid #48412a; }
 .agent-landing .bm-hero-desc { font-size: 16px; color: #b1bbc7; font-weight: 500; }
-.agent-landing .bm-hero-actions button:first-child { background: #f3cf45; border-color: #f3cf45; color: #201b0d; }
-.agent-landing .bm-hero-actions button { font-size: 14px; font-weight: 750; }
+.agent-landing .bm-hero-actions :is(button, a):first-child { background: #f3cf45; border-color: #f3cf45; color: #201b0d; }
+.agent-landing .bm-hero-actions :is(button, a) { font-size: 14px; font-weight: 750; }
 .agent-landing .agent-landing-mascot { position: relative; display: grid; place-items: center; width: 100%; }
 .agent-landing .agent-landing-mascot::before { content: ''; position: absolute; width: 82%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #51472c; background: radial-gradient(circle, #3b321a 0, #151612 60%, transparent 75%); }
 .agent-landing .agent-landing-mascot .bitman-mascot { position: relative; width: min(100%, 440px); height: auto; }
 .agent-landing .agent-landing-mascot > span { position: relative; padding: 9px 16px; border: 1px solid #4a422b; border-radius: 10px; background: #24221a; color: #e2d1a1; font-size: 12px; }
 .agent-landing .bm-proof-row span { font-size: 12px; font-weight: 600; color: #b7c0ca; }
 .agent-landing :is(button, a):focus-visible { outline: 2px solid #f3cf45; outline-offset: 4px; }
-.bm-landing.agent-landing .bm-plan-pricing { display: block; background: #16191e; border-color: #393d43; padding: 36px; scroll-margin-top: 24px; }
+.bm-landing.agent-landing .bm-plan-pricing { display: block; background: #16191e; border-color: #393d43; padding: 36px; scroll-margin-top: 86px; }
 .agent-landing .bm-plan-intro h2 { font-size: 28px; font-weight: 800; letter-spacing: -.035em; }
 .agent-landing .bm-plan-intro > p { color: #b4bfcc; font-size: 14px; font-weight: 500; max-width: 680px; margin-top: 12px; }
 .agent-landing .bm-plan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 26px; }
@@ -53,3 +53,19 @@
   .agent-landing .bm-plan-grid { grid-template-columns: 1fr; gap: 14px; }
   .agent-landing .bm-plan-card { padding: 22px; }
 }
+
+.agent-landing { word-break: keep-all; overflow-wrap: anywhere; }
+.agent-landing .bm-landing-nav a,
+.agent-landing .bm-hero-actions a { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+.agent-landing a.bm-search-example { display: inline-block; margin-top: 22px; font-size: 14px; line-height: 1.8; color: #efd474; text-decoration: underline; text-underline-offset: 4px; }
+.agent-landing .bm-search-example span { color: #dfe4ea; margin-right: 6px; }
+.agent-landing .bm-guides, .agent-landing .bm-questions { scroll-margin-top: 76px; }
+.agent-landing .bm-guides .bm-section-head p { color: #b4bfcc; margin-top: 10px; font-weight: 500; }
+.bm-guides nav, .bm-questions details:first-of-type { border-top: 1px solid #363c44; }
+.bm-guides a, .bm-questions summary { font-size: clamp(16px, 2vw, 21px); font-weight: 650; padding: 21px 2px; line-height: 1.55; cursor: pointer; }
+.bm-guides a { display: flex; align-items: center; justify-content: space-between; gap: 1em; color: #f4f5f8; text-decoration: none; }
+.bm-guides a::after { content: ''; width: 10px; height: 10px; flex-shrink: 0; border: solid #dbc266; border-width: 2px 2px 0 0; transform: rotate(45deg); margin-right: 7px; }
+.bm-guides a, .bm-questions details { border-bottom: 1px solid #363c44; }
+.bm-guides a:hover, .bm-questions summary:hover, .bm-questions summary::marker { color: #efd474; }
+.bm-questions details p { max-width: 46em; color: #c6cfd9; font-size: 16px; line-height: 1.85; padding-bottom: 24px; }
+.bm-questions > a { display: inline-block; margin-top: 25px; color: #efd474; text-decoration: underline; text-underline-offset: 4px; }

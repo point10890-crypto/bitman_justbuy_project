@@ -14,7 +14,10 @@ function worker() {
   let documentBody = html
   let redirected = false
   let navigations = 0
-  const key = (value: string | { url: string }) => new URL(typeof value === 'string' ? value : value.url, origin).pathname
+  const key = (value: string | { url: string }) => {
+    const url = new URL(typeof value === 'string' ? value : value.url, origin)
+    return url.pathname + url.search
+  }
   const network = async (input: string | { url: string }, options?: RequestInit) => {
     if (offline) throw new TypeError('Network unavailable')
     const path = key(input)
@@ -85,6 +88,46 @@ describe('service worker app-shell recovery', () => {
     expect(await (await app.request('/install.html'))!.text()).toBe('<main>Standalone installer</main>')
     expect(await (await app.request('/install'))!.text()).toBe('<main>Standalone installer</main>')
   })
+  it('can still open the React landing route offline immediately after install', async () => {
+    const app = worker()
+    await app.lifecycle('install')
+    app.setOffline()
+    expect(await (await app.request('/landing'))!.text()).toBe(html)
+    expect((await app.request('/guides/stock-screening'))!.type).toBe('error')
+  })
+  it('keeps landing and individual guides distinct from the offline app across campaign URLs', async () => {
+    const app = worker()
+    await app.lifecycle('install')
+    app.setHtml('Landing')
+    await app.request('/landing?utm_source=chatgpt.com')
+    app.setHtml('First guide')
+    await app.request('/guides/stock-screening')
+    app.setHtml('Second guide')
+    await app.request('/guides/stock-evidence.html?ref=search')
+    app.setHtml('Revised guide')
+    await app.request('/guides/stock-screening?ref=other')
+    app.setOffline()
+
+    expect(await (await app.request('/'))!.text()).toBe(html)
+    expect(await (await app.request('/landing.html'))!.text()).toBe('Landing')
+    expect(await (await app.request('/guides/stock-screening'))!.text()).toBe('Revised guide')
+    expect(await (await app.request('/guides/stock-evidence?ref=other'))!.text()).toBe('Second guide')
+    const keys = [...app.stores.values()].flatMap(cache => [...cache.keys()])
+    expect(keys.some(key => key.includes('?'))).toBe(false)
+  })
+
+  it.each(['/robots.txt', '/sitemap.xml', '/llms.txt'])('never caches %s or uses it as the offline shell', async path => {
+    const app = worker()
+    await app.lifecycle('install')
+    app.setHtml('Current metadata')
+    await app.request(path)
+    app.setHtml('New metadata')
+    expect(await (await app.request(path, { mode: 'cors', destination: '' }))!.text()).toBe('New metadata')
+    expect([...app.stores.values()].some(cache => cache.has(path))).toBe(false)
+    app.setOffline()
+    expect(await (await app.request('/'))!.text()).toBe(html)
+  })
+
   it('keeps the current installed shell and its script/styles usable without a network', async () => {
     const app = worker()
     await app.lifecycle('install')

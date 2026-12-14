@@ -4,4 +4,12 @@ Disallow: /my
 Disallow: /subscribe
 Disallow: /login
 Disallow: /register
+Disallow: /api/
+Disallow: /supply
+Disallow: /history/
+Disallow: /performance
+Disallow: /research/
+Disallow: /lab
 Allow: /
+
+Sitemap: https://bitman-justbuy.pages.dev/sitemap.xml

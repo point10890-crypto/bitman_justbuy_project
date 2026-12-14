@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261203-preclose-schedule-r39'
+const CACHE_NAME = 'bitman-v20261214-public-guides-r40'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',
@@ -27,7 +27,7 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-async function networkFirst(request, fallbackKey = request) {
+async function networkFirst(request, fallbackKey = request, offlineFallback) {
   const cache = await caches.open(CACHE_NAME)
   try {
     const fetched = await fetch(request, { cache: 'no-store', redirect: 'follow' })
@@ -42,7 +42,7 @@ async function networkFirst(request, fallbackKey = request) {
     }
     return (await cache.match(fallbackKey)) || response
   } catch {
-    return (await cache.match(fallbackKey)) || Response.error()
+    return (await cache.match(fallbackKey)) || (offlineFallback && await cache.match(offlineFallback)) || Response.error()
   }
 }
 
@@ -53,6 +53,20 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/')) return
+
+  if (['/robots.txt', '/sitemap.xml', '/llms.txt'].includes(url.pathname)) {
+    event.respondWith(fetch(request, { cache: 'no-store' }))
+    return
+  }
+
+  // Pages serves each public document under an extensionless URL. Do not
+  // retain campaign parameters or overwrite the SPA shell with a guide.
+  const page = url.pathname.replace(/\.html$/, '')
+  if (page === '/landing' || page === '/guides' || page.startsWith('/guides/')) {
+    // A first visit can install the worker before it has cached the landing document.
+    event.respondWith(networkFirst(request, page, page === '/landing' ? '/index.html' : undefined))
+    return
+  }
 
   // The independent installer must never replace the React app's offline shell.
   if (url.pathname === '/install' || url.pathname === '/install.html' || url.pathname === '/install.js') {

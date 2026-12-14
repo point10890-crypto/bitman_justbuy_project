@@ -5,7 +5,24 @@ import path from 'path'
 
 export default defineConfig({
   base: '/',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: 'public-guides',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const path = req.url?.split('?')[0]
+        if (!path?.startsWith('/guides/')) return next()
+        try {
+          const { guideDocuments } = await server.ssrLoadModule('/src/discovery/render.tsx')
+          const html = guideDocuments().get(path)
+          if (!html) return next()
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          res.end(html)
+        } catch (error) {
+          next(error)
+        }
+      })
+    },
+  }],
   resolve: {
     alias: {
       react: path.resolve(__dirname, 'node_modules/react'),

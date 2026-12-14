@@ -2,7 +2,7 @@
 <html lang="ko">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
     <!-- PWA -->
     <link rel="manifest" href="/manifest.json" />
@@ -13,7 +13,6 @@
     <meta name="apple-mobile-web-app-title" content="BitMan" />
     <meta name="application-name" content="BitMan" />
     <meta name="msapplication-TileColor" content="#0D1117" />
-    <meta name="description" content="5대 AI 멀티에이전트 주식 분석 엔진 - Claude, Gemini, ChatGPT, Perplexity, Grok" />
 
     <!-- Google Fonts (Landing Page) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -26,14 +25,18 @@
     <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="512x512" href="/icons/icon-512.png" />
 
-    <title>BitMan 오늘 뭐사?</title>
+    <!-- route-head -->
+    <title data-route-head>BitMan 오늘 뭐사?</title>
+    <meta data-route-head name="robots" content="noindex, follow" />
+    <!-- /route-head -->
   </head>
   <body>
-    <div id="root"><div style="padding:32px;font-family:system-ui,sans-serif;text-align:center">
+    <div id="root"><!-- route-body --><div style="padding:32px;font-family:system-ui,sans-serif;text-align:center">
       <h1>BitMan 오늘 뭐사?</h1>
       <p>앱을 불러오는 중입니다. 화면이 계속 뜨지 않으면 설치·실행 점검 페이지를 이용해 주세요.</p>
+      <a href="/landing">국내 주식 AI 조건검색 사용 가이드</a><br />
       <a href="/install.html">앱 설치 · 실행 점검</a>
-    </div></div>
+    </div><!-- /route-body --></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

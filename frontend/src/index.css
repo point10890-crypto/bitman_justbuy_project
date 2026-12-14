@@ -159,7 +159,7 @@
   gap: 10px;
 }
 
-.bm-landing-nav > div button {
+.bm-landing-nav > div :is(button, a) {
   height: 38px;
   border: 1px solid var(--maker-line);
   border-radius: 8px;
@@ -170,7 +170,7 @@
   font-weight: 900;
 }
 
-.bm-landing-nav > div button:last-child {
+.bm-landing-nav > div :is(button, a):last-child {
   background: var(--maker-red);
   border-color: var(--maker-red);
 }
@@ -251,7 +251,7 @@
   margin-top: 30px;
 }
 
-.bm-hero-actions button,
+.bm-hero-actions :is(button, a),
 .bm-pricing button {
   min-height: 54px;
   border-radius: 8px;
@@ -263,7 +263,7 @@
   font-weight: 950;
 }
 
-.bm-hero-actions button:first-child,
+.bm-hero-actions :is(button, a):first-child,
 .bm-pricing button {
   background: var(--maker-red);
   border-color: var(--maker-red);
@@ -1181,7 +1181,7 @@
   .bm-hero {
     padding-top: 24px;
   }
-  .bm-hero-actions button,
+  .bm-hero-actions :is(button, a),
   .bm-pricing button {
     width: 100%;
   }
@@ -3640,7 +3640,7 @@
 }
 
 @media (max-width: 900px) {
-  .bm-landing-nav > div button.bm-plan-button {
+  .bm-landing-nav > div :is(button, a).bm-plan-button {
     display: none;
   }
 
@@ -6686,15 +6686,15 @@ body,
   cursor: pointer;
 }
 
-.bm-landing-nav > div button.bm-install-button,
-.bm-hero-actions button.bm-install-button {
+.bm-landing-nav > div :is(button, a).bm-install-button,
+.bm-hero-actions :is(button, a).bm-install-button {
   border-color: rgba(255, 216, 23, .46);
   background: linear-gradient(135deg, rgba(255,216,23,.16), rgba(255,152,0,.12));
   color: #ffe36a;
 }
 
-.bm-landing-nav > div button.bm-install-button:hover,
-.bm-hero-actions button.bm-install-button:hover {
+.bm-landing-nav > div :is(button, a).bm-install-button:hover,
+.bm-hero-actions :is(button, a).bm-install-button:hover {
   border-color: rgba(255, 216, 23, .72);
   background: linear-gradient(135deg, rgba(255,216,23,.24), rgba(255,152,0,.18));
 }
@@ -7527,7 +7527,7 @@ body,
     gap: 6px;
   }
 
-  .bm-landing-nav > div button {
+  .bm-landing-nav > div :is(button, a) {
     height: 34px;
     padding: 0 10px;
     border-radius: 10px;
@@ -7567,7 +7567,7 @@ body,
     margin-top: 18px;
   }
 
-  .bm-hero-actions button,
+  .bm-hero-actions :is(button, a),
   .bm-pricing button {
     width: 100%;
     min-height: 46px;
@@ -8108,7 +8108,7 @@ body,
     max-width: 38vw;
   }
 
-  .bm-landing-nav > div button {
+  .bm-landing-nav > div :is(button, a) {
     max-width: 68px;
     padding: 0 8px;
     overflow: hidden;
@@ -8124,7 +8124,7 @@ body,
     max-width: 46vw;
   }
 
-  .bm-landing-nav > div button.bm-plan-button {
+  .bm-landing-nav > div :is(button, a).bm-plan-button {
     display: none;
   }
 

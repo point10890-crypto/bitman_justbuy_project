@@ -18,6 +18,7 @@ import TrackRecordPage from './pages/TrackRecordPage'
 import EventResearchPage from './pages/EventResearchPage'
 import SubscriptionGateWatcher from './components/guards/SubscriptionGateWatcher'
 import LandingPage from './pages/LandingPage'
+import { RouteHead } from './discovery/PageHead'
 import './index.css'
 
 // 조건검색 랩은 로컬 엔진(127.0.0.1:8090)이 있어야 동작한다. 운영 빌드에는 엔진이 없으므로
@@ -47,10 +48,13 @@ try {
   }
 } catch { /* ignore */ }
 
+// Replace only server-rendered route tags. React owns them on subsequent navigations.
+document.head.querySelectorAll('[data-route-head]').forEach(tag => tag.remove())
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
       <BrowserRouter>
+        <RouteHead />
         <SubscriptionGateWatcher />
         <Routes>
           {/* 공개 라우트 — 로그인 상태면 즉시 replace 리다이렉트 (히스토리에 남지 않음) */}
