@@ -116,7 +116,8 @@ public class PullbackReboundScanner {
                 || "PULLBACK_EMPTY".equals(result.sourceStatus())) cached = result;
             retryAt = switch (result.sourceStatus()) {
                 case "PULLBACK_DAILY", "PULLBACK_EMPTY" -> Instant.MAX;
-                case "PULLBACK_PARTIAL" -> clock.instant().plusSeconds(600);
+                // Let the next 5-minute warm-up reuse complete KIS pages before their 10-minute TTL.
+                case "PULLBACK_PARTIAL" -> clock.instant().plusSeconds(240);
                 default -> clock.instant().plusSeconds(120);
             };
         }
@@ -173,8 +174,8 @@ public class PullbackReboundScanner {
         boolean incomplete = fallback || measurements.truncated() || verified < codes.size();
         String status = verified == 0 ? "DATA_UNAVAILABLE" : incomplete ? "PULLBACK_PARTIAL"
             : signals.isEmpty() ? "PULLBACK_EMPTY" : "PULLBACK_DAILY";
-        log.info("[Pullback] session={} status={} pool={} checked={} published={} rankingFallback={}",
-            day, status, codes.size(), verified, signals.size(), fallback);
+        log.info("[Pullback] session={} status={} pool={} checked={} published={} rankingFallback={} examined={} measured={}",
+            day, status, codes.size(), verified, signals.size(), fallback, measurements.examinedCount(), measurements.byCode().size());
         return response(day, status, signals);
     }
 

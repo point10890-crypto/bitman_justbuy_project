@@ -80,7 +80,7 @@ class PullbackReboundScannerTest {
     }
 
     @Test
-    void ranksOnlyVerifiedMatchesByActualTurnoverWithPriceAndThreeDatedChecks() {
+    void ranksOnlyVerifiedMatchesByActualTurnoverWithPriceAndFourDatedChecks() {
         when(source.candidates(SESSION)).thenReturn(List.of("100000","100000","200000","400000","300000",
             "700000","800000","900005","invalid"));
         var result = scanner.scan(SESSION, NOW);
@@ -128,6 +128,27 @@ class PullbackReboundScannerTest {
         var partial = scanner.scan(SESSION, NOW);
         assertThat(partial.sourceStatus()).isEqualTo("PULLBACK_PARTIAL");
         assertThat(partial.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("100000");
+    }
+
+    @Test
+    void retriesOnlyMissingCandlesWithinOriginalDeadlineWithoutRepeatingVerifiedOnes() {
+        var attempts = new java.util.ArrayList<String>();
+        var deadlines = new java.util.HashSet<Long>();
+        doAnswer(call -> {
+            Map<String, String> params = call.getArgument(2);
+            String code = params.get("FID_INPUT_ISCD");
+            deadlines.add(call.getArgument(3));
+            boolean firstRead = !attempts.contains(code);
+            attempts.add(code);
+            if (firstRead && code.equals("300000")) return new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", NOW, null);
+            return bars(code);
+        }).when(kis).fetchVerifiedReadOnly(anyString(), eq("FHKST03010100"), anyMap(), anyLong());
+        when(source.candidates(SESSION)).thenReturn(List.of("300000","100000","900000","910000"));
+        var result = scanner.scan(SESSION, NOW);
+        assertThat(result.sourceStatus()).isEqualTo("PULLBACK_DAILY");
+        assertThat(result.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("300000","100000");
+        assertThat(attempts).containsExactly("300000","100000","900000","910000","300000");
+        assertThat(deadlines).hasSize(1);
     }
 
     @Test

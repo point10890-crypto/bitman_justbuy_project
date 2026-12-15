@@ -44,6 +44,7 @@ public class KisKeywordScreeningService {
     private static final String DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice";
     private static final int PAGE_SIZE = 100;
     private static final int PULLBACK_DAYS = 22;
+    private static final int MAX_PULLBACK_RETRIES = 3;
     private static final int RECENT_HIGH_DAYS = 5;
     private static final int HIGH_BASELINE_WEEKS = 52;
     private static final int RANK_LIMIT = 30;
@@ -147,6 +148,17 @@ public class KisKeywordScreeningService {
             examined++;
             Map<String, Measurement> values = measureOne(code, sessions, fields, deadline);
             if (!values.isEmpty()) out.put(code, Map.copyOf(values));
+        }
+        // A brief KIS interruption can leave a few gaps. Spend only the remaining budget,
+        // after all candidates had a first chance. Zero (a verified non-match) is final.
+        if (fields.equals(Set.of(PULLBACK_REBOUND)) && examined == codes.size() && !out.isEmpty()
+            && examined - out.size() <= MAX_PULLBACK_RETRIES) {
+            for (String code : codes) {
+                if (out.containsKey(code)) continue;
+                if (Thread.currentThread().isInterrupted() || !within(deadline)) break;
+                var retry = measureOne(code, sessions, fields, deadline);
+                if (!retry.isEmpty()) out.put(code, Map.copyOf(retry));
+            }
         }
         return new Batch(out, examined, examined < codes.size());
     }
