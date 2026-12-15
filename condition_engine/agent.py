@@ -64,9 +64,11 @@ NUMBER = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"
 MA = re.compile(r"(\d+)\s*일\s*(?:이평선|이동평균선|이평|선)\s*(위|아래|상향\s*돌파|하향\s*(?:이탈|돌파)|돌파|이탈|지지)"
                 r"(?=$|\W|(?:에|에서|인|이고|이며|이면서|인데|한|하는|하고)(?:$|\W))")
 MA_ALIGNMENT = re.compile(r"(?:(?:이평선|이동평균선)\s*)?정배열")
+# Only explicit pattern names imply the surge thresholds. A generic pullback still uses dd20.
 SURGE_PULLBACK_REBOUND = re.compile(
-    r"급등\s*(?:한\s*)?(?:이후|후|뒤)\s*눌림(?:\s*목)?\s*(?:구간\s*)?"
-    r"(?:(?:이후|후|뒤|에서)\s*)?반등(?:하는|한|중인)?"
+    r"(?:(?:급등\s*(?:한\s*)?(?:이후|후|뒤)\s*눌림(?:\s*목)?)|눌림\s*목)\s*(?:구간\s*)?"
+    r"(?:(?:이후|후|뒤|에서)\s*)?반등(?:하는|한|중인)?(?:\s*양봉)?(?:\s*패턴(?:을\s*적용)?)?"
+    r"(?=$|\W|(?:종목|인|이고|이며|이면서|인데|을|를|이|가|과|와|만)(?:$|\W))"
 )
 PRICE = re.compile(rf"(?:종가\s*)?(?<![\d.,+-])({NUMBER})\s*(만원|천원|원)\s*({COMPARATOR})")
 VALUE = re.compile(rf"거래대금\s*({NUMBER})\s*(조원?|억원?|만원?|원)\s*({COMPARATOR})?")
@@ -89,7 +91,6 @@ AI_INTENTS = {
     "strong_volume": "거래량 급증",
     "near_high": "신고가 근처",
     "shallow_pullback": "얕은 눌림",
-    "pullback_rebound": "급등 후 눌림목 반등",
     "ma_alignment": "정배열",
 }
 AI_INSTRUCTION = re.compile(
@@ -201,6 +202,8 @@ class RuleTranslator:
             leaves.append({"f": "ma_aligned", "op": "==", "v": 1})
             assumptions.append("정배열은 5일 이동평균 > 20일 이동평균 > 60일 이동평균으로 판정합니다")
         if (m := SURGE_PULLBACK_REBOUND.search(t)):
+            if re.search(r"음봉|도지|십자형", t):
+                unsupported.append("눌림목 반등은 반등일 양봉만 지원합니다")
             take(m)
             leaves.append({"f": "surge_pullback_rebound", "op": "==", "v": 1})
             assumptions.append(SURGE_PULLBACK_REBOUND_ASSUMPTION)

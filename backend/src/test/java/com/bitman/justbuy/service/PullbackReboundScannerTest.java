@@ -62,8 +62,14 @@ class PullbackReboundScannerTest {
                 case 0 -> code.equals("800000") ? 264518 : 264519;
                 default -> 250000;
             };
+            int open = i != 0 ? close : switch (code) {
+                case "900000" -> close + 1; // 전일 종가보다 1% 올랐지만 시가보다 낮은 음봉
+                case "910000" -> close;
+                case "920000" -> 0;
+                default -> 262000;
+            };
             var row = rows.addObject().put("stck_bsop_date", date.format(DateTimeFormatter.BASIC_ISO_DATE))
-                .put("stck_oprc", close).put("stck_hgpr", close).put("stck_lwpr", close).put("stck_clpr", close)
+                .put("stck_oprc", open).put("stck_hgpr", Math.max(open, close)).put("stck_lwpr", Math.min(open, close)).put("stck_clpr", close)
                 .put("acml_vol", 80000);
             if (!code.equals("600000") || i != 20) {
                 row.put("acml_tr_pbmn", i == 0 ? turnover : code.equals("700000") ? 4_999_999_999L : 5_000_000_000L);
@@ -87,10 +93,28 @@ class PullbackReboundScannerTest {
         assertThat(top.currentPrice()).isEqualTo("-");
         assertThat(top.maxReturnPct()).isEqualTo("-");
         assertThat(top.conditionChecks()).extracting(c -> c.observedValue())
-            .containsExactly("+8%", "-3%", "+1%", "평균 50억 원 · 반등일 400억 원");
+            .containsExactly("+8%", "-3%", "+1%", "시가 262,000원 → 종가 264,519원", "평균 50억 원 · 반등일 400억 원");
         assertThat(top.conditionChecks()).extracting(c -> c.observedAt())
-            .containsExactly("2026-12-08","2026-12-11","2026-12-14","2026-12-14");
+            .containsExactly("2026-12-08","2026-12-11","2026-12-14","2026-12-14","2026-12-14");
+        assertThat(top.conditionChecks().get(3)).satisfies(check -> {
+            assertThat(check.id()).isEqualTo("technical.3");
+            assertThat(check.criterion()).contains("양봉");
+            assertThat(check.status()).isEqualTo("PASS");
+        });
         verify(kis, times(6)).fetchVerifiedReadOnly(anyString(), anyString(), anyMap(), anyLong());
+    }
+
+    @Test
+    void qualifyingRiseWithBearishOrFlatCandleIsNotAReboundAndInvalidOpenIsUnknown() {
+        when(source.candidates(SESSION)).thenReturn(List.of("900000","910000"), List.of("920000"),
+            List.of("100000","900000","910000","920000"));
+        var negative = scanner.scan(SESSION, NOW);
+        assertThat(negative.sourceStatus()).isEqualTo("PULLBACK_EMPTY");
+        assertThat(negative.signals()).isEmpty();
+        assertThat(scanner.scan(SESSION, NOW).sourceStatus()).isEqualTo("DATA_UNAVAILABLE");
+        var mixed = scanner.scan(SESSION, NOW);
+        assertThat(mixed.sourceStatus()).isEqualTo("PULLBACK_PARTIAL");
+        assertThat(mixed.signals()).extracting(ConditionSignalDto::stockCode).containsExactly("100000");
     }
 
     @Test
@@ -109,7 +133,7 @@ class PullbackReboundScannerTest {
     @Test
     void fallbackRankingAlsoRequiresAllMeasuredDailyConditions() {
         var withRank = spy(screening);
-        doReturn(new KisKeywordScreeningService.SeedBatch(List.of("100000","800000"),List.of(),List.of()))
+        doReturn(new KisKeywordScreeningService.SeedBatch(List.of("100000","800000","900000","910000"),List.of(),List.of()))
             .when(withRank).preferredCodes(Set.of("PULLBACK_REBOUND"), NOW);
         var alternate = new PullbackReboundScanner(source, withRank, kis, universe, clock);
         try {

@@ -35,6 +35,7 @@ function daily(sourceStatus = 'PULLBACK_DAILY', count = 1): ConditionSectionResp
         ['technical.2', '종가 반등', '+1.50%'],
         ['technical.0', '하루 급등', '+8.71%'],
         ['technical.1', '직전 종가 눌림', '-5.00%'],
+        ['technical.3', '반등일 양봉 · 종가 > 시가', '시가 41,500원 → 종가 41,900원'],
       ].map(([id, criterion, observedValue]) => ({
         id, category: 'technical' as const, status: 'PASS' as const, criterion, observedValue,
         source: 'KIS', observedAt: day,
@@ -79,6 +80,8 @@ it('keeps swing and places the three dated pullback candidates immediately after
   const panel = card()
   expect(panel.getByText(/KIS 완료 일봉 · 2026.12.14 기준/)).toBeTruthy()
   expect(panel.getByText(/직전 20거래일 평균 거래대금이 50억 원 이상/)).toBeTruthy()
+  expect(panel.getByText('종가 > 시가').closest('summary')).toBeTruthy()
+  expect(panel.getByText(/같은 도지와 갭 상승 후 음봉/)).toBeTruthy()
   expect(panel.getByText('반등 종가')).toBeTruthy()
   expect(panel.getByText('눌림률')).toBeTruthy()
   expect(panel.getByText('반등률')).toBeTruthy()
@@ -92,6 +95,8 @@ it('keeps swing and places the three dated pullback candidates immediately after
   expect(evidence.getByText(/일봉 기준 2026.12.14/)).toBeTruthy()
   expect(evidence.getByText('하루 급등').closest('details')?.open).toBe(true)
   expect(evidence.getByText('+8.71%')).toBeTruthy()
+  expect(evidence.getByText('반등일 양봉 · 종가 > 시가')).toBeTruthy()
+  expect(evidence.getByText('시가 41,500원 → 종가 41,900원')).toBeTruthy()
   expect(evidence.queryByText(/포착|00:00/)).toBeNull()
   expect(network).not.toHaveBeenCalled()
 })
@@ -99,7 +104,7 @@ it('keeps swing and places the three dated pullback candidates immediately after
 it('never substitutes live quotes, gain targets or unconfirmed checks for missing values', () => {
   const signal = main.sections.pullback!.signals[0]
   signal.capturePrice = ''
-  signal.conditionChecks = [{ ...signal.conditionChecks![0], status: 'UNKNOWN' }]
+  signal.conditionChecks = [{ ...signal.conditionChecks![0], status: 'UNKNOWN' }, signal.conditionChecks![3]]
   render(tree())
   expect(card().getAllByText('-')).toHaveLength(3)
   expect(card().queryByText(/52,000|31%|1.50%/)).toBeNull()
@@ -160,9 +165,12 @@ it('rechecks only a cold daily scan twice, then leaves further checks to manual 
 
 it.each(['member', 'server'] as const)('masks all pullback details and never fetches in %s preview', async kind => {
   if (kind === 'member') subscription = 'free'
-  else main.preview = true
+  else {
+    main.preview = true
+    main.sections.pullback!.signals[0].conditionChecks = []
+  }
   const { rerender } = render(tree())
-  expect(card().queryByText(/41,900|반등예시|123450|5.00%|1.50%|8.71%/)).toBeNull()
+  expect(card().queryByText(/41,900|41,500|반등예시|123450|5.00%|1.50%|8.71%/)).toBeNull()
   expect(card().getAllByText('•••')).toHaveLength(3)
   main = { ...main, sections: { ...main.sections, pullback: daily('PULLBACK_WAITING', 0) } }
   rerender(tree())
@@ -184,4 +192,39 @@ it('stops retrying once the scan completes and retains completed rows during a s
   await act(async () => { fireEvent.click(card().getByRole('button', { name: /최신 후보 새로고침/ })) })
   expect(card().getByText(/기존 결과를 유지합니다/)).toBeTruthy()
   expect(card().getByText('반등예시1')).toBeTruthy()
+})
+
+it.each([
+  ['absent check', undefined],
+  ['unknown candle', { status: 'UNKNOWN' }],
+  ['wrong category', { category: 'liquidity' }],
+  ['wrong day', { observedAt: '2026-12-11' }],
+  ['missing prices', { observedValue: '' }],
+  ['doji', { status: 'FAIL', observedValue: '시가 41,900원 → 종가 41,900원' }],
+  ['gap-up bearish candle', { status: 'FAIL', observedValue: '시가 42,000원 → 종가 41,900원' }],
+] as const)('withholds a stale or contradictory pullback result with %s', (_reason, override) => {
+  const checks = main.sections.pullback!.signals[0].conditionChecks!
+  if (override) Object.assign(checks[3], override)
+  else checks.pop()
+  render(tree())
+  expect(card().getByText(/반등일의 시가와 종가를 확인할 수 없어/)).toBeTruthy()
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().queryByText('+1.50%')).toBeNull()
+  expect(document.querySelector('a[href="/#pullback"] small')?.textContent).toBe('미확인')
+})
+
+it('shows only verified rows in mixed snapshots and rejects a stale manual response', async () => {
+  main.sections.pullback = daily('PULLBACK_DAILY', 2)
+  main.sections.pullback.signals[0].conditionChecks = undefined
+  const stale = daily()
+  stale.signals[0].conditionChecks!.pop()
+  respond(stale)
+  render(tree())
+  expect(card().getByText('반등예시2')).toBeTruthy()
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().getByText(/확인된 후보만 표시/)).toBeTruthy()
+  await act(async () => { fireEvent.click(card().getByRole('button', { name: /최신 후보 새로고침/ })) })
+  expect(card().getByText(/기존 결과를 유지합니다/)).toBeTruthy()
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().getByText('반등예시2')).toBeTruthy()
 })

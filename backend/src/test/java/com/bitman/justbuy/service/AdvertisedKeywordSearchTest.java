@@ -24,6 +24,7 @@ import static org.mockito.Mockito.*;
  * Only the external quote, flow and daily-page transports are replaced. */
 class AdvertisedKeywordSearchTest {
     private int latestVolume = 15000;
+    private int reboundOpen = 11000;
     private int omitBar = -1;
     private final Instant now = Instant.now();
     private final ZoneId kst = ZoneId.of("Asia/Seoul");
@@ -72,8 +73,10 @@ class AdvertisedKeywordSearchTest {
                     default -> i == 6 ? 9800 : 10000;
                 };
                 int volume = i == 0 && !"123452".equals(code) ? latestVolume : 10000;
-                rows.addObject().put("stck_bsop_date", date.format(d)).put("stck_oprc", close)
-                    .put("stck_clpr", close).put("stck_hgpr", close).put("stck_lwpr", close).put("acml_vol", volume);
+                int open = i == 0 && "123451".equals(code) ? reboundOpen : close;
+                rows.addObject().put("stck_bsop_date", date.format(d)).put("stck_oprc", open)
+                    .put("stck_clpr", close).put("stck_hgpr", Math.max(open, close))
+                    .put("stck_lwpr", Math.min(open, close)).put("acml_vol", volume);
             }
             return new KisApiService.ReadOnlySnapshot("AVAILABLE", now, body);
         });
@@ -84,6 +87,7 @@ class AdvertisedKeywordSearchTest {
         "외국인과 기관이 동시에 매수하는 종목|2",
         "거래대금 100억 이상인 코스피 종목|1",
         "급등 후 눌림목에서 반등하는 종목|1",
+        "눌림목 뒤 반등 양봉 패턴|1",
         "최근 52주 신고가를 기록한 종목|1",
         "20일선 돌파하면서 거래량이 증가한 종목|2",
         "20일선 돌파, 거래량 1.5배 이상 5개|2"
@@ -110,6 +114,14 @@ class AdvertisedKeywordSearchTest {
         assertThat(search.search("20일선 돌파, 거래량 1.5배 이상 5개").matches()).isEmpty();
         assertThat(search.search("20일선을 돌파하고 전일 대비 거래량이 증가한 종목").matches())
             .extracting(KeywordSearchResponse.Match::code).containsExactly("123451");
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {11300, 11400})
+    void aGapUpAloneDoesNotPassTheKeywordScreen(int open) {
+        reboundOpen = open;  // 전일 종가 9950원, 반등일 종가 11300원
+        assertThat(search.search("급등 후 눌림목 반등 종목").matches()).isEmpty();
+        assertThat(search.search("눌림목 뒤 반등 양봉 패턴").matches()).isEmpty();
     }
 
     @Test void missingOldestSessionCannotEstablishAPreviousMovingAverage() {

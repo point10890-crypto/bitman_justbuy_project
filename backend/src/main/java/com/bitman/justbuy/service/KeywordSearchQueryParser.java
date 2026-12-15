@@ -31,7 +31,11 @@ public class KeywordSearchQueryParser {
     private static final Pattern NET_BUY = Pattern.compile("순매수(?:하는|한|중인|중)?");
     private static final Pattern DUAL_BUY = Pattern.compile("쌍끌이(?:\\s*(?:순\\s*)?매수(?:하는|한|중인|중)?)?");
     private static final Pattern JOINT_BUY = Pattern.compile("(?:동반|동시(?:에)?|함께|같이)\\s*(?:(?:순\\s*)?매수(?:하는|한|중인|중)?|사들인|산)");
-    private static final Pattern PULLBACK_REBOUND = Pattern.compile("급등\\s*후\\s*눌림목(?:에서)?\\s*반등(?:하는|한)?");
+    private static final Pattern PULLBACK_REBOUND = Pattern.compile(
+        "(?:급등\\s*(?:한\\s*)?(?:이후|후|뒤)\\s*)?눌림(?:\\s*목)?\\s*(?:구간\\s*)?"
+            + "(?:(?:이후|후|뒤|에서)\\s*)?반등(?:하는|한|중인)?"
+            + "(?:\\s*양봉(?:인)?)?(?:\\s*패턴(?:을\\s*적용)?)?"
+            + "(?=$|[^가-힣A-Za-z0-9]|종목|검색|조건|찾아|보여|알려|해줘)");
     private static final Pattern HIGH_52W = Pattern.compile("(?:최근\\s*)?52\\s*주\\s*(?:신고가|최고가(?=\\s*(?:경신|갱신|돌파)))(?:를?\\s*(?:경신|갱신|돌파|기록)(?:한|하는)?)?");
     private static final Pattern MA20_CROSS = Pattern.compile(
         "(?<![0-9.])20\\s*일(?:\\s*이동평균)?선(?:을)?\\s*(?:상향\\s*)?돌파(?:하면서|하고|하는|한)?(?=\\s|[,·]|종목|$)");
@@ -53,6 +57,8 @@ public class KeywordSearchQueryParser {
         NUMBER + "\\s*(만원|억원|원|만주|억주|주|%|만|억)|(?<![가-힣A-Za-z0-9])[0-9]+(?:[,.][0-9]+)?(?![가-힣A-Za-z0-9])");
     private static final List<Pattern> UNSUPPORTED = List.of(
         Pattern.compile("신고가|급등|눌림목|반등|52\\s*주|근접|저평가|우량주|공시|뉴스|테마|관련주|급증|전고점|돌파"),
+        // Unparsed candle conditions must not become a company-name filter.
+        Pattern.compile("양봉|음봉|도지형|십자형|윗꼬리|아랫꼬리|캔들|패턴|배당"),
         Pattern.compile("제외|아닌|아니고|말고|순매도|매도|않는|않은|없는|없이|또는"),
         Pattern.compile("(?<![A-Za-z])OR(?![A-Za-z])", Pattern.CASE_INSENSITIVE)
     );
@@ -115,7 +121,8 @@ public class KeywordSearchQueryParser {
     private String parseResearch(String input,State state) {
         Matcher pullback = PULLBACK_REBOUND.matcher(input);
         if (pullback.find()) state.add(new Filter("PULLBACK_REBOUND", "EQ", BigDecimal.ONE,
-            "급등 후 눌림목 반등 (최근 20거래일 내 하루 +8% 이상, 전일 종가가 급등 종가보다 3~10% 낮고 최신 완료일 +1% 이상)"));
+            "급등 후 눌림목 반등 · 최근 20거래일 내 하루 +8% 이상, 전일 종가가 급등 종가보다 3~10% 낮고 "
+                + "최신 완료일 +1% 이상, 반등일 양봉(종가 > 시가) 필수"));
         Matcher high = HIGH_52W.matcher(pullback.replaceAll(" "));
         if (high.find()) state.add(new Filter("HIGH_52W", "EQ", BigDecimal.ONE,
             "최근 5거래일 중 일봉 고가가 해당 거래일 직전 52주 최고가 초과"));

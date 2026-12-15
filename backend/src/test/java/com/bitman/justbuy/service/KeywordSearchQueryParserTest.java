@@ -47,6 +47,56 @@ class KeywordSearchQueryParserTest {
         assertThat(spec.filters()).extracting(KeywordSearchQueryParser.Filter::field).containsExactly(field);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "급등 후 눌림목에서 반등하는 종목", "눌림목 뒤 반등 양봉 패턴", "급등 후 눌림목 반등 양봉 종목",
+        "급등한 뒤 눌림목 후 반등한 양봉 패턴", "눌림목뒤반등양봉패턴", "눌림목 뒤 반등 양봉 패턴을 적용"
+    })
+    void pullbackPhrasesRequireABullishReboundOnTheCompletedDailyBar(String query) {
+        var spec = parser.parse(query);
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.filters()).singleElement().satisfies(filter -> {
+            assertThat(filter.field()).isEqualTo("PULLBACK_REBOUND");
+            assertThat(filter.operator()).isEqualTo("EQ");
+            assertThat(filter.threshold()).isEqualByComparingTo(BigDecimal.ONE);
+            assertThat(filter.label()).contains("+8% 이상", "3~10%", "+1% 이상", "반등일 양봉", "종가 > 시가", "필수");
+            assertThat(spec.appliedConditions()).contains(filter.label());
+        });
+    }
+
+    @Test
+    void bullishPullbackKeepsOtherExplicitFiltersAndResultLimit() {
+        var spec = parser.parse("코스닥 눌림목 뒤 반등 양봉 패턴, 거래대금 100억원 이상 종목 5개");
+        assertThat(spec.unsupportedTerms()).isEmpty();
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.market()).isEqualTo("KOSDAQ");
+        assertThat(spec.limit()).isEqualTo(5);
+        assertThat(spec.filters()).extracting(KeywordSearchQueryParser.Filter::field)
+            .containsExactly("PULLBACK_REBOUND", "TRADING_VALUE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"양봉", "양봉 종목", "양봉 패턴", "반등 양봉", "눌림목 뒤 양봉", "음봉 종목"})
+    void candleAloneDoesNotImplyAPullbackOrBecomeACompanyName(String query) {
+        var spec = parser.parse(query);
+        assertThat(spec.filters()).isEmpty();
+        assertThat(spec.nameContains()).isNull();
+        assertThat(spec.unsupportedTerms()).isNotEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "급등 후 눌림목 반등 음봉 종목", "눌림목 뒤 반등 양봉 패턴 음봉", "급등 후 눌림목 반등 장대양봉",
+        "눌림목 뒤 반등 양봉 패턴 제외", "눌림목 뒤 반등 양봉 패턴 배당 3% 이상",
+        "급등 후 눌림목 반등 양봉 뉴스", "당일 눌림목 뒤 반등 양봉 패턴"
+    })
+    void contradictoryOrUnsupportedCandleConditionsAreNotDropped(String query) {
+        var spec = parser.parse(query);
+        assertThat(spec.unsupportedTerms()).isNotEmpty();
+        assertThat(spec.nameContains()).isNull();
+    }
+
     @Test
     void naturalDoubleBuyDoesNotLeaveBuyAsCompanyNameAndPreservesAdditionalFilters() {
         var spec = parser.parse("코스피 외국인 기관 쌍끌이 매수 종목 거래대금 100억 이상");

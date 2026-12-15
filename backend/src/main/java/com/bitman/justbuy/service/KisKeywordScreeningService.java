@@ -63,7 +63,7 @@ public class KisKeywordScreeningService {
     }
     // 패턴의 근거와 거래대금을 같은 수정 일봉에서 얻는다. 설명 문장을 다시 파싱하지 않는다.
     public record PullbackObservation(String name, LocalDate surgeDay, LocalDate dipDay, BigDecimal surgeClose,
-                                      BigDecimal dipClose, BigDecimal reboundClose, String surgeRate,
+                                      BigDecimal dipClose, BigDecimal reboundOpen, BigDecimal reboundClose, String surgeRate,
                                       String dipRate, String reboundRate, BigDecimal turnover, BigDecimal average20) {}
     public record Measurement(BigDecimal value, LocalDate asOf, LocalDate eventDate, Instant fetchedAt,
                               String observedValue, PullbackObservation pullback) {
@@ -75,7 +75,7 @@ public class KisKeywordScreeningService {
         public Batch { byCode = Map.copyOf(byCode); }
     }
     private record Seed(String code, KeywordSearchDataService.Quote quote) {}
-    private record Bar(BigDecimal high, BigDecimal close, BigDecimal volume, Instant fetchedAt,
+    private record Bar(BigDecimal open, BigDecimal high, BigDecimal close, BigDecimal volume, Instant fetchedAt,
                        BigDecimal turnover, String name) {}
     private record PageKey(String code, LocalDate start, LocalDate end) {}
 
@@ -214,7 +214,7 @@ public class KisKeywordScreeningService {
         BigDecimal volume = positiveInteger(row.path("acml_vol").asText());
         if (open == null || high == null || low == null || close == null || volume == null
             || high.compareTo(open.max(close)) < 0 || low.compareTo(open.min(close)) > 0) return null;
-        return new Bar(high, close, volume, fetchedAt, positiveInteger(row.path("acml_tr_pbmn").asText()), name);
+        return new Bar(open, high, close, volume, fetchedAt, positiveInteger(row.path("acml_tr_pbmn").asText()), name);
     }
 
     /** Newest session first. The two moving averages each include their own closing price. */
@@ -270,17 +270,21 @@ public class KisKeywordScreeningService {
         }
         if (surge == null) return new Measurement(BigDecimal.ZERO, last, null, fetchedAt,
             "완료 일봉 t-20~t-2에서 전일 대비 8% 이상 급등 없음");
-        BigDecimal previous = bars.get(1).close(), latest = bars.getFirst().close();
+        BigDecimal previous = bars.get(1).close(), latest = bars.getFirst().close(), open = bars.getFirst().open();
+        // 전일 대비 상승과 당일 양봉은 별개다. 갭 상승 후 밀린 음봉·도지는 제외한다.
+        int body = latest.compareTo(open);
         boolean pass = compareRatio(previous, surge, 90) >= 0 && compareRatio(previous, surge, 97) <= 0
-            && compareRatio(latest, previous, 101) >= 0;
+            && compareRatio(latest, previous, 101) >= 0 && body > 0;
         String observation = surgeDay + " 급등일 종가 " + surge.toPlainString() + "원 · 눌림 "
-            + change(previous, surge) + " · 직전 완료일 반등 " + change(latest, previous);
+            + change(previous, surge) + " · 완료일 등락 " + change(latest, previous)
+            + " · " + (body > 0 ? "양봉" : body == 0 ? "도지" : "음봉")
+            + " (시가 " + open.toPlainString() + "원 → 종가 " + latest.toPlainString() + "원)";
         if (!pass) return new Measurement(BigDecimal.ZERO, last, null, fetchedAt, observation);
         List<BigDecimal> priorAmounts = bars.subList(1, 21).stream().map(Bar::turnover).toList();
         BigDecimal average20 = priorAmounts.contains(null) ? null : priorAmounts.stream()
             .reduce(BigDecimal.ZERO, BigDecimal::add).divide(BigDecimal.valueOf(20));
         var details = new PullbackObservation(bars.getFirst().name(), surgeDay, window.get(1), surge,
-            previous, latest, change(surge, beforeSurge), change(previous, surge), change(latest, previous),
+            previous, open, latest, change(surge, beforeSurge), change(previous, surge), change(latest, previous),
             bars.getFirst().turnover(), average20);
         return new Measurement(BigDecimal.ONE, last, last, fetchedAt, observation, details);
     }

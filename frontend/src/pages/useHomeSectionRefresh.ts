@@ -31,6 +31,21 @@ export function validPullback(section: ConditionSectionResponse) {
     && section.signals.every(signal => signal.capturedAt === day)
 }
 
+/** The old daily feed used the same mode but did not verify the rebound candle. */
+export function confirmedPullback(section: ConditionSectionResponse): ConditionSectionResponse {
+  const signals = section.signals.filter(signal => {
+    if (signal.mode !== 'PULLBACK_REBOUND' || !Array.isArray(signal.conditionChecks)) return false
+    const candles = signal.conditionChecks.filter(check => check.id === 'technical.3')
+    const candle = candles[0]
+    if (candles.length !== 1 || candle.category !== 'technical' || candle.status !== 'PASS'
+      || candle.observedAt !== section.asOf) return false
+    // KIS verifies the numeric prices. Display punctuation and currency formatting may change.
+    return typeof candle.observedValue === 'string' && !!candle.observedValue.trim()
+  })
+  if (signals.length === section.signals.length) return section
+  return { ...section, signals, sourceStatus: signals.length ? 'PULLBACK_PARTIAL' : 'PULLBACK_UNVERIFIED' }
+}
+
 /** Independent requests per card. A new /main snapshot invalidates previous manual requests. */
 export function useHomeSectionRefresh(feed: Snapshot, canRefreshPullback = false) {
   const [cards, setCards] = useState<Record<string, SectionState>>({})
@@ -55,7 +70,8 @@ export function useHomeSectionRefresh(feed: Snapshot, canRefreshPullback = false
       const response = await fetchConditionSection(slug, getStoredToken() || undefined)
       if (response.slug === slug && Array.isArray(response.signals) && response.sourceStatus !== 'DATA_UNAVAILABLE'
         && (slug !== 'pullback' || validPullback(response))) {
-        latest = response
+        const checked = slug === 'pullback' ? confirmedPullback(response) : response
+        if (checked.sourceStatus !== 'PULLBACK_UNVERIFIED') latest = checked
       }
     } catch {
       // Keep the previous observation and show a local retry, never raw exception text.

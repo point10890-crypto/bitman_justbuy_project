@@ -58,7 +58,11 @@ def test_rule_translator_full_sentence():
     assert t.strategy["guard"]["exclude_risk"] == ["chase", "high_vol"]
 
 
-@pytest.mark.parametrize("text", ["급등후 눌림목 반등 종목", "급등 한 뒤 눌림목에서 반등한 종목"])
+@pytest.mark.parametrize("text", [
+    "급등후 눌림목 반등 종목", "급등 한 뒤 눌림목에서 반등한 종목", "급등 후 눌림목 반등 양봉",
+    "눌림목 반등", "눌림목 뒤 반등 양봉 패턴을 적용",
+    "눌림목 뒤 반등 양봉 패턴", "눌림목뒤반등양봉패턴 종목", "눌림목 후 반등 양봉 종목",
+])
 def test_surge_pullback_rebound_is_a_complete_ordered_condition_without_ai(text):
     class UnexpectedProvider:
         def complete_json(self, system, user):
@@ -68,7 +72,22 @@ def test_surge_pullback_rebound_is_a_complete_ordered_condition_without_ai(text)
     assert t.source == "rules" and t.error is None and not t.unparsed and not t.unsupported
     assert leaves(t.strategy) == [{"f": "surge_pullback_rebound", "op": "==", "v": 1}]
     assert t.strategy["guard"]["exclude_risk"] == ["chase", "high_vol"]
-    assert any("8%" in a and "3~10%" in a and "1%" in a for a in t.assumptions)
+    assert any(all(term in a for term in ("8%", "3~10%", "1%", "양봉", "종가", "시가")) for a in t.assumptions)
+
+
+@pytest.mark.parametrize("text", [
+    "눌림목", "반등 양봉 패턴", "급등 뒤 양봉", "눌림목 뒤 반등 음봉", "급등 후 눌림목 반등 도지", "눌림목 뒤 양봉", "급등 후 눌림목 반등률",
+])
+def test_rebound_is_not_implied_by_partial_or_different_patterns(text):
+    t = RuleTranslator().translate(text)
+    assert not t.strategy or all(leaf.get("f") != "surge_pullback_rebound" for leaf in leaves(t.strategy))
+
+
+def test_ai_cannot_infer_the_ordered_rebound_from_an_ambiguous_phrase():
+    reply = json.dumps(intent_plan((["반등"], "pullback_rebound")))
+    translated = LlmTranslator(FakeProvider(reply)).translate("코스피 반등 종목")
+    assert translated.unparsed == ["반등"]
+    assert leaves(translated.strategy) == [{"market_in": ["KOSPI"]}]
 
 
 def test_surge_pullback_rebound_composes_with_supported_conditions_and_limits():
@@ -398,8 +417,9 @@ def test_validated_ai_intent_can_screen_using_server_generated_conditions(engine
         assert engine.feats["r20"].at[engine.panel.dates[-1], result["code"]] > 0
 
 
-def test_surge_pullback_rebound_api_executes_the_complete_strategy(client):
-    translation = client.post("/engine/translate", json={"text": "급등후 눌림목 반등 종목"}).json()
+@pytest.mark.parametrize("text", ["급등후 눌림목 반등 종목", "눌림목 뒤 반등 양봉 패턴"])
+def test_surge_pullback_rebound_api_executes_the_complete_strategy(client, text):
+    translation = client.post("/engine/translate", json={"text": text}).json()
     assert translation["strategy"] and not translation["unparsed"]
     response = client.post("/engine/screen", json={"strategy": translation["strategy"]})
     assert response.status_code == 200

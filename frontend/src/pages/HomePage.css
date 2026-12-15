@@ -235,7 +235,10 @@
   word-break: keep-all;
 }
 .agent-home .pullback-rules summary {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  padding: 8px 0;
+  text-align: center;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -254,7 +257,7 @@
   transform: rotate(45deg);
 }
 .agent-home .pullback-rules[open] summary::after { transform: rotate(225deg); margin-top: 4px; }
-.agent-home .pullback-rules b { color: var(--mode-accent); white-space: nowrap; }
+.agent-home .pullback-rules b { display: block; color: var(--mode-accent); white-space: nowrap; }
 .agent-home .pullback-rules p { margin: 0 0 9px; }
 .agent-home .pullback-rules summary:focus-visible { outline: 2px solid var(--agent-gold); }
 @media (min-width: 601px) {
@@ -270,9 +273,9 @@
 @media (max-width: 760px) {
   .agent-home .agent-mode-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@media (max-width: 420px) {
-  .agent-home .pullback-rules summary { padding: 7px 0; }
-  .agent-home .pullback-rules b { display: block; }
+@media (max-width: 380px) {
+  .agent-home .pullback-rules summary { grid-template-columns: 1fr 1fr auto; gap: 8px; }
+  .agent-home .pullback-rules summary::after { grid-area: 1 / 3 / 3 / 4; }
 }
 .agent-home .agent-card-leader { --mode-accent: #8faed8; --mode-tint: #202c3e; }
 .agent-home .agent-card-theme { --mode-accent: #d4aa88; --mode-tint: #33291f; }

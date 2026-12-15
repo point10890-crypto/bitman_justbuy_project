@@ -207,14 +207,16 @@ public class PullbackReboundScanner {
             technical(0, "급등일 종가 " + won(data.surgeClose()) + " · 전일 대비 8% 이상", data.surgeRate(), data.surgeDay()),
             technical(1, "조정일 종가 " + won(data.dipClose()) + " · 급등 종가 대비 3~10% 하락", data.dipRate(), data.dipDay()),
             technical(2, "반등일 종가 " + won(data.reboundClose()) + " · 전일 대비 1% 이상", data.reboundRate(), day),
+            technical(3, "반등일 양봉 · 종가 > 시가",
+                "시가 " + won(data.reboundOpen()) + " → 종가 " + won(data.reboundClose()), day),
             new ConditionCheck("liquidity.0", "liquidity", "직전 20거래일 평균 거래대금 50억 원 이상", "PASS",
                 "평균 " + average + " · 반등일 " + eok(data.turnover()),
                 ConditionLiquidityService.LIQUIDITY_CHECK_SOURCE, day.toString()));
         return new ConditionSignalDto(SECTION.responseKey(), MODE, rank, match.name(), match.code(),
-            won(data.reboundClose()), "-", "-", "-", "-", "완료 일봉 반등", 0, 0, 0,
-            "급등 " + data.surgeRate() + " → 눌림 " + data.dipRate() + " → 반등 " + data.reboundRate(),
+            won(data.reboundClose()), "-", "-", "-", "-", "반등 양봉 확인", 0, 0, 0,
+            "급등 " + data.surgeRate() + " → 눌림 " + data.dipRate() + " → 양봉 반등 " + data.reboundRate(),
             List.of("KIS 수정 일봉 22개 확인", "확인한 후보 중 반등일 거래대금 순"),
             List.of("기준일 이후 가격과 거래량은 달라질 수 있습니다."),
-            "새 거래일의 일봉이 확정되면 급등·조정·반등 조건을 다시 판정합니다.", day.toString(), checks);
+            "새 거래일의 일봉이 확정되면 급등·조정·양봉 반등 조건을 다시 판정합니다.", day.toString(), checks);
     }
 }

@@ -19,7 +19,7 @@ export const guides = {
   modes: {
     path: '/guides/screening-modes',
     title: '단타·스윙·눌림목 반등 등 여섯 가지 조건검색은 어떻게 다를까요?',
-    description: '단타, 스윙, 눌림목 반등, 주도주, 테마주, 종가매매의 기준을 비교합니다. 급등 후 조정 폭과 반등률, 종가매매 TOP3의 관찰 후보를 확인하세요.',
+    description: '단타, 스윙, 눌림목 반등, 주도주, 테마주, 종가매매의 기준을 비교합니다. 급등 후 조정 폭과 반등률, 양봉 조건, 종가매매 TOP3의 관찰 후보를 확인하세요.',
   },
   evidence: {
     path: '/guides/stock-evidence',

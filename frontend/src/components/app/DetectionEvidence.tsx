@@ -17,7 +17,7 @@ export function DetectionEvidence({ signal, basisAt, onAnalyze }: { signal: Cond
     <header><strong>검출 근거 · {signal.stockName} ({signal.stockCode})</strong>
       <span>{timestamp && `${pullback ? '일봉 기준' : basisAt !== undefined ? '기준' : '포착'} ${timestamp} · `}통과 {passed} · 미충족 {failed}</span></header>
     {pullback
-      ? <p>반등 종가는 기준일 종가입니다. 눌림률은 급등일 종가 대비 직전 종가의 변화율이고, 반등률은 직전 종가 대비 기준일 종가의 변화율입니다.</p>
+      ? <p>눌림률은 급등일 종가에서 직전 종가까지의 변화율입니다. 반등일에는 직전 종가 대비 1% 이상 오르고 시가보다 높은 종가로 마감한 양봉을 확인합니다.</p>
       : <p>아래는 저장된 관측값의 판정입니다. 후보 편입이 모든 조건의 통과를 의미하지 않습니다.{basisAt === undefined && ' 거래대금 재조회 시각과 최초 포착 시각은 다를 수 있습니다.'}</p>}
     {categories.map(([key, title]) => {
       const items = checks.filter(c => c.category === key)

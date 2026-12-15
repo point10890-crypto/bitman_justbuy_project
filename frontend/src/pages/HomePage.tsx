@@ -4,7 +4,7 @@ import { useAnalysis, type AnalysisResult } from '../hooks/useAnalysis'
 import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { useMainConditions } from '../hooks/useMainConditions'
 import type { ConditionSectionResponse, ConditionSignal } from '../api/conditionApi'
-import { snapshotTime, useHomeSectionRefresh, validPullback } from './useHomeSectionRefresh'
+import { confirmedPullback, snapshotTime, useHomeSectionRefresh, validPullback } from './useHomeSectionRefresh'
 import { memberTierOf } from '../lib/memberTier'
 import { formatWon, getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
 import { guides } from '../discovery/site'
@@ -122,6 +122,8 @@ function pullbackPresentation(section?: ConditionSectionResponse) {
       return { state: '일부 확인', label: 'KIS 일봉 일부 확인', message: section.signals.length
         ? '조회 범위가 제한되어 확인된 후보만 표시합니다.'
         : '조회 범위가 제한되어 있습니다. 확인한 후보 중에는 조건을 충족한 종목이 없습니다.' }
+    case 'PULLBACK_UNVERIFIED':
+      return { state: '미확인', label: '양봉 미확인', message: '반등일의 시가와 종가를 확인할 수 없어 후보를 숨겼습니다. 최신 후보를 다시 불러오세요.' }
     case 'PULLBACK_EMPTY':
       return { state: '0건', label: 'KIS 완료 일봉 · 후보 0건', message: '확인한 후보군에서 눌림과 반등 조건을 모두 충족한 종목이 없습니다.' }
     case 'PULLBACK_WAITING':
@@ -550,9 +552,12 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       section.id === 'alerts' ? mainConditions?.sections.alerts :
       undefined
 
-    const mainSection = section.id === 'pullback' && incoming && !validPullback(incoming)
-      ? { ...incoming, asOf: null, sourceStatus: 'DATA_UNAVAILABLE', signals: [] }
-      : incoming
+    let mainSection = incoming
+    if (section.id === 'pullback' && incoming) {
+      if (!validPullback(incoming)) mainSection = { ...incoming, asOf: null, sourceStatus: 'DATA_UNAVAILABLE', signals: [] }
+      // Preview rows are masked by the server and intentionally have no checks.
+      else if (!locked) mainSection = confirmedPullback(incoming)
+    }
     const card = cards[section.id]?.feed === mainConditions ? cards[section.id] : undefined
     const manual = card?.data
     const mainTime = snapshotTime(mainSection?.asOf)
@@ -763,9 +768,11 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
                 <span>급등 <b>8% 이상</b></span>
                 <span>눌림 <b>3~10%</b></span>
                 <span>반등 <b>1% 이상</b></span>
+                <span>양봉 <b>종가 &gt; 시가</b></span>
               </summary>
               <p>전 거래일을 기준일로 삼아 후보군의 KIS 완료 일봉만 확인합니다. 새로고침은 AI 분석 횟수에 포함되지 않습니다.</p>
-              <p>기준일 2~20거래일 전 하루 8% 이상 오른 날 중 가장 높은 종가에서 직전 거래일 종가까지 3~10% 하락한 뒤, 기준일 종가가 직전 종가보다 1% 이상 오른 종목입니다.</p>
+              <p>기준일 2~20거래일 전 하루 8% 이상 오른 날 중 가장 높은 종가를 찾습니다. 직전 거래일 종가가 이보다 3~10% 낮아야 합니다.</p>
+              <p>기준일 종가가 직전 종가보다 1% 이상 오르고, 기준일 시가보다 높아야 합니다. 시가와 종가가 같은 도지와 갭 상승 후 음봉으로 마감한 종목은 제외합니다.</p>
               <p>직전 20거래일 평균 거래대금이 50억 원 이상인 종목 중 기준일 거래대금 순으로 최대 3개를 표시합니다.</p>
             </details>
           )}

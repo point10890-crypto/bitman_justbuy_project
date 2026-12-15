@@ -35,8 +35,11 @@ describe('public search documents', () => {
     expect([...intro.querySelectorAll('#features h3')].map(el => el.textContent)).toEqual(expected)
     expect([...modes.querySelectorAll('tbody th')].map(el => el.textContent)).toEqual(expected)
     expect(files.get('llms.txt')).toContain('눌림목 반등')
+    expect(intro.querySelector('#features')?.textContent).toContain('1% 이상 오르고 양봉')
+    expect(modes.querySelector('meta[name="description"]')?.getAttribute('content')).toContain('양봉 조건')
     const criteria = modes.getElementById('pullback')?.textContent
     for (const rule of ['전 거래일까지의 수정 일봉', '2~20거래일', '8% 이상', '3~10%', '1% 이상',
+      '반등일 종가가 시가보다 높은 양봉', '도지', '갭 상승 후 음봉',
       '20거래일 평균 거래대금이 50억 원 이상', '기준일 거래대금이 큰 순서로 최대 3개']) {
       expect(criteria).toContain(rule)
     }

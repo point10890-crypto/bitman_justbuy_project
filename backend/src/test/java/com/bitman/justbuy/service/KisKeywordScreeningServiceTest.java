@@ -57,7 +57,8 @@ class KisKeywordScreeningServiceTest {
         assertThat(measurement.value()).isEqualByComparingTo(BigDecimal.ONE);
         assertThat(measurement.asOf()).isEqualTo(LAST);
         assertThat(measurement.eventDate()).isEqualTo(LAST);
-        assertThat(measurement.observedValue()).contains(sessions.get(4).toString(), "-3%", "+1%");
+        assertThat(measurement.observedValue()).contains(sessions.get(4).toString(), "-3%", "+1%",
+            "양봉", "시가 264518원", "종가 264519원");
         assertThat(service.measure(List.of(CODE), Set.of(PULLBACK), AS_OF)).isEqualTo(result);
         assertThat(requests).singleElement().satisfies(params -> assertThat(params)
             .containsEntry("FID_INPUT_DATE_2", "20261130").containsEntry("FID_ORG_ADJ_PRC", "0"));
@@ -213,8 +214,9 @@ class KisKeywordScreeningServiceTest {
                 LocalDate date = sessions.get(i);
                 if (date.isBefore(start) || date.isAfter(end) || date.equals(omitted)) continue;
                 long close = closes.getOrDefault(i, 250000L);
-                rows.addObject().put("stck_bsop_date", DATE.format(date)).put("stck_oprc", close)
-                    .put("stck_hgpr", close).put("stck_lwpr", close).put("stck_clpr", close).put("acml_vol", 5000);
+                long open = i == 0 ? close - 1 : close;
+                rows.addObject().put("stck_bsop_date", DATE.format(date)).put("stck_oprc", open)
+                    .put("stck_hgpr", close).put("stck_lwpr", open).put("stck_clpr", close).put("acml_vol", 5000);
             }
             if (rows.size() < 100) rows.addObject();
             return new KisApiService.ReadOnlySnapshot("AVAILABLE", AS_OF, body);

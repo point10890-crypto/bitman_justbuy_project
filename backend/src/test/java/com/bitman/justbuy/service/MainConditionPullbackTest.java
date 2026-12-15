@@ -71,7 +71,9 @@ class MainConditionPullbackTest {
         return new ConditionSignalDto("pullback", "PULLBACK_REBOUND", 1, "검증기업", "123456",
             "42,780", "-", "-", "-", "-", "일봉 확인", 87, 0, 87, "검증기업 일봉",
             List.of("종가 42,780"), List.of("검증기업의 최근 변동"), "검증기업 저점 41,900 이탈", capturedAt,
-            List.of(new ConditionCheck("technical.0", "technical", "완료 일봉", "PASS", "42,780", "KIS", SESSION)));
+            List.of(new ConditionCheck("technical.0", "technical", "완료 일봉", "PASS", "42,780", "KIS", SESSION),
+                new ConditionCheck("technical.3", "technical", "반등일 양봉 · 종가 > 시가", "PASS",
+                    "시가 42,100원 → 종가 42,780원", "KIS", SESSION)));
     }
 
     @Test
@@ -85,6 +87,7 @@ class MainConditionPullbackTest {
             .andExpect(jsonPath("$.sections.pullback.mode").value("PULLBACK_REBOUND"))
             .andExpect(jsonPath("$.sections.pullback.endpoint").value(DETAIL))
             .andExpect(jsonPath("$.sections.pullback.signals[0].stockName").value("검증기업"))
+            .andExpect(jsonPath("$.sections.pullback.signals[0].conditionChecks[1].id").value("technical.3"))
             .andExpect(jsonPath("$.sections.alerts.signals").isEmpty())
             .andExpect(jsonPath("$.trackRecord.totalSignals").value(0));
         mvc.perform(get(DETAIL).with(active))
@@ -93,6 +96,7 @@ class MainConditionPullbackTest {
             .andExpect(jsonPath("$.asOf").value(SESSION))
             .andExpect(jsonPath("$.signals[0].capturedAt").value(SESSION))
             .andExpect(jsonPath("$.signals[0].conditionChecks[0].observedValue").value("42,780"))
+            .andExpect(jsonPath("$.signals[0].conditionChecks[1].observedValue").value("시가 42,100원 → 종가 42,780원"))
             .andExpect(jsonPath("$.signals[0].maxReturnPct").value("-"));
         mvc.perform(get(DETAIL + "/capture-times").with(active))
             .andExpect(status().isOk())
@@ -120,7 +124,7 @@ class MainConditionPullbackTest {
             .andExpect(jsonPath("$.sections.pullback.signals[0].stockCode").value(""))
             .andExpect(jsonPath("$.sections.pullback.signals[0].capturedAt").value(SESSION))
             .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        assertThat(body).doesNotContain("검증기업", "123456", "42,780", "41,900");
+        assertThat(body).doesNotContain("검증기업", "123456", "42,780", "41,900", "42,100");
     }
 
     @Test

@@ -70,6 +70,28 @@ def test_ma_alignment_uses_the_order_of_averages():
     assert features["ma_aligned"].iloc[-1][[aligned, reverse]].tolist() == [1, 0]
 
 
+def _set_rebound_bars(bars, code, prices, opening=None):
+    rows = bars.index[bars["code"] == code]
+    for column in ("open", "high", "low", "close"):
+        bars.loc[rows, column] = prices
+    # Vary only the last candle while keeping the preceding close and surge path fixed.
+    bars.loc[rows[-1], ["open", "low", "high"]] = [
+        prices[-1] - 1 if opening is None else opening, prices[-1] - 500, prices[-1] + 500]
+
+
+def test_rebound_requires_a_bullish_final_candle_and_an_observed_open():
+    bars = make_bars(n_days=22)
+    closes = [250_000] * 19 + [270_000, 261_900, 264_519]
+    # All closes are up exactly 1%. A doji or bearish gap-up must still fail.
+    openings = [264_518, 264_519, 264_520, np.nan, 0, -1, np.inf, 264_018, 265_020]
+    codes = SEMIS[:len(openings)]
+    for code, opening in zip(codes, openings):
+        _set_rebound_bars(bars, code, closes, opening)
+    last = compute_features(panel_from(bars))["surge_pullback_rebound"].iloc[-1]
+    assert last[codes[:3]].tolist() == [1, 0, 0]
+    assert last[codes[3:]].isna().all()
+
+
 def test_surge_pullback_rebound_uses_ordered_sessions_and_inclusive_thresholds():
     bars = make_bars(n_days=26)
     oldest, newest, expired, today_surge, no_pullback, higher_surge, no_rebound = SEMIS[:7]
@@ -87,8 +109,7 @@ def test_surge_pullback_rebound_uses_ordered_sessions_and_inclusive_thresholds()
         prices = [250_000] * 26
         for i, price in scenario.items():
             prices[i] = price
-        for column in ("open", "high", "low", "close"):
-            bars.loc[bars["code"] == code, column] = prices
+        _set_rebound_bars(bars, code, prices)
     feature = compute_features(panel_from(bars))["surge_pullback_rebound"]
     assert feature.iloc[-1][list(changes)].tolist() == [1, 1, 0, 0, 0, 0, 0]
     assert feature.iloc[20][list(changes)].isna().all()
@@ -100,8 +121,7 @@ def test_surge_pullback_rebound_does_not_fill_a_halt_or_action_jump():
     closes = [250_000] * 19 + [270_000] + [250_000] * 4 + [261_900, 264_519]
     for code in (valid, halted, split):
         prices = [500_000] * 6 + closes[6:] if code == split else closes
-        for column in ("open", "high", "low", "close"):
-            bars.loc[bars["code"] == code, column] = prices
+        _set_rebound_bars(bars, code, prices)
     dates = sorted(bars["date"].unique())
     bars.loc[(bars["code"] == halted) & (bars["date"] == dates[5]), "volume"] = 0
     feature = compute_features(panel_from(bars))["surge_pullback_rebound"].iloc[-1]
