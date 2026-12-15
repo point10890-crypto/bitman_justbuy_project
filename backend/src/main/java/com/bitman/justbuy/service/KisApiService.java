@@ -427,8 +427,11 @@ public class KisApiService {
      * 종목 현재가 시세 조회 (FHKST01010100)
      */
     public Map<String, String> fetchCurrentPrice(String stockCode) {
-        if (!isAvailable() || stockCode == null || !stockCode.matches("\\d{6}")) return Map.of();
+        return fetchCurrentPrice(stockCode, Long.MAX_VALUE);
+    }
 
+    Map<String, String> fetchCurrentPrice(String stockCode, long deadline) {
+        if (!isAvailable() || stockCode == null || !stockCode.matches("\\d{6}") || rankingDeadlineReached(deadline)) return Map.of();
         String cacheKey = "kis_price_" + stockCode;
         CachedEntry cached = cache.get(cacheKey);
         if (cached != null && cached.isValid()) {
@@ -437,25 +440,31 @@ public class KisApiService {
             } catch (Exception ignored) {}
         }
 
-        String token = getAccessToken();
+        boolean bounded = deadline != Long.MAX_VALUE;
+        RestTemplate client = bounded ? extendedRestTemplate : restTemplate;
+        long startDeadline = bounded ? deadline - TimeUnit.SECONDS.toNanos(2) : deadline;
+        if (rankingDeadlineReached(startDeadline)) return Map.of();
+        String token = getAccessToken(client, startDeadline);
         if (token == null) return Map.of();
 
         String url = KIS_BASE + "/uapi/domestic-stock/v1/quotations/inquire-price"
             + "?FID_COND_MRKT_DIV_CODE=J"
             + "&FID_INPUT_ISCD=" + stockCode;
-        HttpHeaders headers = buildHeaders("FHKST01010100");
+        HttpHeaders headers = buildHeaders("FHKST01010100", token);
 
         // KIS 레이트리밋(EGW00201)은 초당 호출 제한 초과 시 일시적 500을 리턴 → 짧은 백오프로 재시도
         // 최대 3회 시도 (0.3s, 0.6s 백오프)
+        int attempts = bounded ? 1 : MAX_RETRIES;
         String responseBody = null;
-        for (int attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        for (int attempt = 1; attempt <= attempts; attempt++) {
             try {
-                ResponseEntity<String> resp = exchange(restTemplate,
-                    url, HttpMethod.GET, new HttpEntity<>(headers));
+                ResponseEntity<String> resp = exchange(client,
+                    url, HttpMethod.GET, new HttpEntity<>(headers), startDeadline);
+                if (rankingDeadlineReached(deadline)) return Map.of();
                 if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
                     log.warn("[KIS] 현재가 HTTP 에러: {} ({}) — attempt {}/{}",
-                        resp.getStatusCode(), stockCode, attempt, MAX_RETRIES);
-                    if (attempt < MAX_RETRIES) { sleepBackoff(attempt); continue; }
+                        resp.getStatusCode(), stockCode, attempt, attempts);
+                    if (attempt < attempts) { sleepBackoff(attempt); continue; }
                     return Map.of();
                 }
                 responseBody = resp.getBody();
@@ -465,19 +474,18 @@ public class KisApiService {
                 String body = hse.getResponseBodyAsString();
                 boolean isRateLimit = body != null
                     && (body.contains("EGW00201") || body.contains("초당") || body.contains("rate"));
-                if (isRateLimit && attempt < MAX_RETRIES) {
+                if (isRateLimit && attempt < attempts) {
                     log.info("[KIS] 현재가 rate-limit ({}) — retry {}/{} after backoff",
-                        stockCode, attempt, MAX_RETRIES);
+                        stockCode, attempt, attempts);
                     sleepBackoff(attempt);
                     continue;
                 }
-                log.warn("[KIS] 현재가 HTTP {} ({}): {}", hse.getStatusCode(), stockCode,
-                    body != null && body.length() > 200 ? body.substring(0, 200) : body);
+                log.warn("[KIS] 현재가 HTTP {} ({})", hse.getStatusCode(), stockCode);
                 return Map.of();
             } catch (Exception e) {
                 log.warn("[KIS] 현재가 조회 실패 ({}) attempt {}/{}: {}",
-                    stockCode, attempt, MAX_RETRIES, e.getMessage());
-                if (attempt < MAX_RETRIES) { sleepBackoff(attempt); continue; }
+                    stockCode, attempt, attempts, e.getClass().getSimpleName());
+                if (attempt < attempts) { sleepBackoff(attempt); continue; }
                 return Map.of();
             }
         }
@@ -646,14 +654,6 @@ public class KisApiService {
 
     private static final int MAX_RETRIES = 3;
     private static final long BASE_BACKOFF_MS = 300L;
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-        }
-    }
 
     private static void sleepBackoff(int attempt) {
         try {
@@ -1271,16 +1271,23 @@ public class KisApiService {
     }
 
     public List<ConditionCandidate> fetchDoubleNetBuyCandidates(int limit, int days) {
-        if (!isAvailable() || limit <= 0 || days <= 0) return List.of();
+        return fetchDoubleNetBuyCandidates(limit, days, Instant.now(), System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+    }
+
+    List<ConditionCandidate> fetchDoubleNetBuyCandidates(int limit, int days, Instant asOf, long deadline) {
+        if (!isAvailable() || limit <= 0 || days <= 0 || days > 30 || rankingDeadlineReached(deadline)) return List.of();
+        // The intraday row is provisional. Every stock must use the very same completed sessions.
+        LocalDate expectedEnd = latestCompletedInvestorFlowDate(asOf);
+        if (expectedEnd == null) return List.of();
 
         LinkedHashMap<String, RankedStock> seedMap = new LinkedHashMap<>();
-        for (RankedStock stock : fetchForeignNetBuyRankingStocks(Math.max(limit * 3, 15))) {
+        for (RankedStock stock : fetchForeignNetBuyRankingSnapshot(Math.max(limit * 3, 15), deadline).rows()) {
             seedMap.putIfAbsent(stock.code(), stock);
         }
-        for (RankedStock stock : fetchVolumeRankingStocks(Math.max(limit * 3, 15))) {
+        for (RankedStock stock : fetchRealtimeVolumeRankingSnapshot(Math.max(limit * 3, 15), deadline).rows()) {
             seedMap.putIfAbsent(stock.code(), stock);
         }
-        for (RankedStock stock : fetchGainersRankingStocks(Math.max(limit * 2, 10))) {
+        for (RankedStock stock : fetchRealtimeGainersRankingSnapshot(Math.max(limit * 2, 10), deadline).rows()) {
             seedMap.putIfAbsent(stock.code(), stock);
         }
         if (seedMap.isEmpty()) {
@@ -1297,15 +1304,19 @@ public class KisApiService {
         }
 
         List<ConditionCandidate> candidates = new ArrayList<>();
-        int inspected = 0;
+        int inspected = 0, measured = 0, doubleBuys = 0;
         for (RankedStock stock : seedMap.values()) {
             // 수급 합계로 정렬하기 전에 limit에서 중단하지 않는다. 외부 호출은 최대 60종목으로 제한한다.
-            if (inspected++ >= 60) break;
-            InvestorFlowSnapshot flow = fetchInvestorFlowSnapshot(stock.code(), days);
-            sleepQuietly(120L);
-            if (flow == null || !flow.doubleBuy()) continue;
+            if (inspected >= 60 || rankingDeadlineReached(deadline)) break;
+            inspected++;
+            // KisRestThrottle already spaces all KIS request starts, including the bounded client.
+            InvestorFlowSnapshot flow = fetchInvestorFlowSnapshot(stock.code(), days, expectedEnd, deadline);
+            if (flow == null) continue;
+            measured++;
+            if (!flow.doubleBuy()) continue;
+            doubleBuys++;
 
-            Map<String, String> price = fetchCurrentPrice(stock.code());
+            Map<String, String> price = fetchCurrentPrice(stock.code(), deadline);
             String currentPrice = firstNonBlank(price.get("currentPrice"), price.get("\uD604\uC7AC\uAC00"));
             if (!isPositivePrice(currentPrice)) continue;
             String changeRate = firstNonBlank(price.get("changeRate"), firstNonBlank(price.get("\uB4F1\uB77D\uB960"), stock.changeRate()));
@@ -1336,6 +1347,8 @@ public class KisApiService {
             ));
         }
 
+        log.info("[KIS] double-buy end={} days={} pool={} inspected={} measured={} doubleBuys={} priced={}",
+            expectedEnd, days, seedMap.size(), inspected, measured, doubleBuys, candidates.size());
         candidates.sort(Comparator.comparingLong(ConditionCandidate::totalSmartNet).reversed());
         return candidates.size() <= limit ? candidates : new ArrayList<>(candidates.subList(0, limit));
     }

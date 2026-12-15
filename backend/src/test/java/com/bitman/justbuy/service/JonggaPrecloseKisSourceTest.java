@@ -293,6 +293,26 @@ class JonggaPrecloseKisSourceTest {
         }
     }
 
+    @Test void transientDailyFailureGetsOneRetryWithoutMovingTheCutoff() {
+        when(kis.fetchVerifiedReadOnly(eq(PATH), eq(TR_ID), anyMap(), eq(DEADLINE)))
+            .thenReturn(new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", DAILY_AT, null),
+                new KisApiService.ReadOnlySnapshot("AVAILABLE", DAILY_AT, daily(20)));
+        stubMinutes(minutes(), CODE, MINUTE_AT);
+        var result = source.load(CODE, AS_OF, DEADLINE).orElseThrow();
+        assertThat(result.facts().minutes()).hasSize(20);
+        verify(kis, org.mockito.Mockito.times(2)).fetchVerifiedReadOnly(eq(PATH), eq(TR_ID), anyMap(), eq(DEADLINE));
+        verify(kis).fetchMinuteEvidence(CODE, AS_OF, DEADLINE);
+    }
+
+    @Test void persistentFailureDoesNotStartAnUnboundedRetryOrInventAnObservation() {
+        when(kis.fetchVerifiedReadOnly(eq(PATH), eq(TR_ID), anyMap(), eq(DEADLINE)))
+            .thenReturn(new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", DAILY_AT, null));
+        assertThat(source.inspect(CODE, AS_OF, DEADLINE).diagnostic())
+            .isEqualTo(JonggaPrecloseKisSource.Diagnostic.DAILY_UNAVAILABLE);
+        verify(kis, org.mockito.Mockito.times(2)).fetchVerifiedReadOnly(eq(PATH), eq(TR_ID), anyMap(), eq(DEADLINE));
+        verifyNoMoreInteractions(kis);
+    }
+
     @Test void noExtraRequestOnExhaustedTimeBudget() {
         var deadline = System.nanoTime() + 1_000_000_000L;
         assertThat(source.inspect(CODE, AS_OF, deadline).diagnostic())

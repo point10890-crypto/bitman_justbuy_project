@@ -88,6 +88,11 @@ public class JonggaPrecloseKisSource {
             "FID_INPUT_DATE_1", session.minusDays(100).format(DAY), "FID_INPUT_DATE_2", session.format(DAY),
             "FID_PERIOD_DIV_CODE", "D", "FID_ORG_ADJ_PRC", "1");
         var day = kis.fetchVerifiedReadOnly(DAILY_PATH, DAILY_TR, params, deadlineNanos);
+        // Retry only a transport/provider failure before reading minutes. Keep the original
+        // deadline, session and cutoff. Invalid OHLC or a short trading history stay unknown.
+        if (day != null && "PROVIDER_ERROR".equals(day.status()) && canStart(asOf, session, deadlineNanos)) {
+            day = kis.fetchVerifiedReadOnly(DAILY_PATH, DAILY_TR, params, deadlineNanos);
+        }
         if (!canRead(asOf, session, deadlineNanos) || day != null && "BUDGET_EXCEEDED".equals(day.status()))
             return LoadResult.failed(Diagnostic.BUDGET_EXCEEDED);
         if (day == null || !"AVAILABLE".equals(day.status()) || !validFetch(day.fetchedAt(), asOf, session)

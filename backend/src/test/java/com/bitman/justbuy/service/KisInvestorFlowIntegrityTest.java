@@ -124,6 +124,46 @@ class KisInvestorFlowIntegrityTest {
         assertThat(service.fetchInvestorFlowSnapshot("005930", 2)).isNull();
     }
 
+    @Test void doubleBuyScanUsesFiveCompletedSessionsDespiteAnEmptyIntradayRow() {
+        Instant asOf = tradeDay.atTime(14, 38).atZone(ZoneId.of("Asia/Seoul")).toInstant();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        var scanner = spy(service);
+        var stock = new KisApiService.RankedStock("가상전자", "005930", "10000", "1", "5000", 10);
+        doReturn(new KisApiService.SourceBatch<>(List.of(stock), asOf, true))
+            .when(scanner).fetchForeignNetBuyRankingSnapshot(anyInt(), eq(deadline));
+        doReturn(KisApiService.SourceBatch.unavailable()).when(scanner).fetchRealtimeVolumeRankingSnapshot(anyInt(), eq(deadline));
+        doReturn(KisApiService.SourceBatch.unavailable()).when(scanner).fetchRealtimeGainersRankingSnapshot(anyInt(), eq(deadline));
+        StringBuilder rows = new StringBuilder(row(tradeDay, "", "", ""));
+        LocalDate date = previous;
+        for (int i = 0; i < 5; i++) {
+            rows.append(',').append(row(date, "+40", "20", "-60"));
+            date = KoreanMarketCalendar.previousTradingDay(date);
+        }
+        rows.append(',').append(row(date, "", "", ""));
+        response("\"rt_cd\":\"0\",", rows.toString());
+        when(http.exchange(contains("/inquire-price"), eq(HttpMethod.GET), any(), eq(String.class)))
+            .thenReturn(ResponseEntity.ok("""
+                {"rt_cd":"0","output":{"stck_prpr":"10700","prdy_ctrt":"7"}}
+                """));
+
+        var candidates = scanner.fetchDoubleNetBuyCandidates(20, 5, asOf, deadline);
+
+        assertThat(candidates).hasSize(1);
+        assertThat(candidates.getFirst().foreignNet()).isEqualTo(200);
+        assertThat(candidates.getFirst().institutionNet()).isEqualTo(100);
+        assertThat(candidates.getFirst().currentPrice()).isEqualTo("10700");
+        verify(scanner).fetchInvestorFlowSnapshot("005930", 5, previous, deadline);
+        verify(scanner).fetchCurrentPrice("005930", deadline);
+        verify(scanner, never()).fetchInvestorFlowSnapshot(anyString(), anyInt());
+    }
+
+    @Test void expiredDoubleBuyBudgetStartsNoRequest() {
+        long expired = System.nanoTime() - 1;
+        assertThat(service.fetchDoubleNetBuyCandidates(20, 5, Instant.now(), expired)).isEmpty();
+        assertThat(service.fetchCurrentPrice("005930", expired)).isEmpty();
+        verifyNoInteractions(http);
+    }
+
     @Test void exactFlowCannotReplaceMissingTradingDateWithOlderObservation() {
         LocalDate fourth = KoreanMarketCalendar.previousTradingDay(third);
         response("\"rt_cd\":\"0\",", row(tradeDay, "100", "200", "-300") + ","

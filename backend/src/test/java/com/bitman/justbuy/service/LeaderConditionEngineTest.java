@@ -3,11 +3,16 @@ package com.bitman.justbuy.service;
 import com.bitman.justbuy.dto.condition.ConditionSignalDto;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
 
 class LeaderConditionEngineTest {
 
@@ -48,6 +53,49 @@ class LeaderConditionEngineTest {
 
         assertThat(signals).hasSize(1);
         assertThat(signals.getFirst().riskFlags()).contains("쌍끌이 미확인 — 단독 수급");
+    }
+
+    @Test
+    void openAndIntervalJobsShareOneScanAndFreshnessCannotCrossSessions() {
+        var kis = mock(KisApiService.class);
+        var clock = mock(Clock.class);
+        var engine = new LeaderConditionEngine(kis, null, clock);
+        Instant open = Instant.parse("2026-12-16T00:00:45Z");
+        when(clock.instant()).thenReturn(open.minusSeconds(46));
+        engine.scheduledScan();
+        verifyNoInteractions(kis);
+        when(clock.instant()).thenReturn(open);
+        when(kis.fetchDoubleNetBuyCandidates(anyInt(), eq(5))).thenReturn(List.of(
+            candidate("테스트기업", "123450", "33,000", "+5.0", 400000, 500000)));
+        engine.openingScan();
+        engine.scheduledScan();
+        verify(kis).fetchDoubleNetBuyCandidates(anyInt(), eq(5));
+        assertThat(engine.latestFresh().orElseThrow().signals()).hasSize(1);
+        when(clock.instant()).thenReturn(open.minusSeconds(1));
+        assertThat(engine.latestFresh()).isEmpty();
+        when(clock.instant()).thenReturn(open.plusSeconds(1201));
+        assertThat(engine.latestFresh()).isEmpty();
+        when(clock.instant()).thenReturn(Instant.parse("2026-12-16T06:29:55Z"));
+        engine.scanNow();
+        assertThat(engine.latestFresh()).isPresent();
+        when(clock.instant()).thenReturn(Instant.parse("2026-12-16T06:30:01Z"));
+        assertThat(engine.latestFresh()).isEmpty();
+        when(clock.instant()).thenReturn(Instant.parse("2026-12-17T00:00:10Z"));
+        assertThat(engine.latestFresh()).isEmpty();
+    }
+
+    @Test
+    void doNotPublishIfVerificationFinishesAfterTheClose() {
+        var kis = mock(KisApiService.class);
+        var clock = mock(Clock.class);
+        var engine = new LeaderConditionEngine(kis, null, clock);
+        Instant start = Instant.parse("2026-12-16T06:29:50Z");
+        when(clock.instant()).thenReturn(start, start.plusSeconds(2), start.plusSeconds(12));
+        when(kis.fetchDoubleNetBuyCandidates(anyInt(), eq(5))).thenReturn(List.of(
+            candidate("테스트기업", "123450", "33,000", "+5.0", 400000, 500000)));
+        assertThat(engine.scanNow().sourceStatus()).isEqualTo("LEADER_WAITING");
+        assertThat(engine.latest().signals()).isEmpty();
+        assertThat(engine.latestFresh()).isEmpty();
     }
 
     @Test

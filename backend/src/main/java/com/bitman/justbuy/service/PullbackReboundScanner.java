@@ -72,7 +72,7 @@ public class PullbackReboundScanner {
     @PreDestroy
     void stop() { worker.shutdownNow(); }
 
-    @Scheduled(initialDelay = 15_000, fixedDelay = 300_000)
+    @Scheduled(initialDelay = 15_000, fixedDelay = 300_000, scheduler = "marketScanScheduler")
     public void warm() {
         if (kis.isAvailable()) latest();
     }

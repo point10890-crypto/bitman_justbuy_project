@@ -115,13 +115,22 @@ public class ShortTermRealtimeScanner {
         }
     }
 
+    // The fixed-delay timer is relative to process startup, not the exchange open.
+    @Scheduled(cron = "20 0 9 * * MON-FRI", zone = "Asia/Seoul", scheduler = "marketScanScheduler")
+    public void openingScan() {
+        scheduledScan();
+    }
+
     @Scheduled(
+        scheduler = "marketScanScheduler",
         fixedDelayString = "${bitman.short-term.realtime.interval-ms:180000}",
         initialDelayString = "${bitman.short-term.realtime.initial-delay-ms:45000}"
     )
-    public void scheduledScan() {
+    public synchronized void scheduledScan() {
         ZonedDateTime now = clock.instant().atZone(KST);
         if (!isTradingSession(now)) return;
+        if (now.getHour() == 9 && now.getMinute() == 0
+            && !latest.scannedAt().isBefore(now.withSecond(0).withNano(0).toInstant())) return;
         try {
             scanNow();
         } catch (Exception e) {

@@ -228,3 +228,88 @@ it('shows only verified rows in mixed snapshots and rejects a stale manual respo
   expect(card().queryByText('반등예시1')).toBeNull()
   expect(card().getByText('반등예시2')).toBeTruthy()
 })
+
+it.each(['2026-12-15', '2026-12-16'])('rejects a current or future KST daily bar from main and manual responses (%s)', async date => {
+  const unclosed = daily()
+  unclosed.asOf = date
+  unclosed.signals[0].capturedAt = date
+  unclosed.signals[0].conditionChecks![3].observedAt = date
+  main.sections.pullback = unclosed
+  respond(unclosed)
+  render(tree())
+  expect(card().queryByText('반등예시1')).toBeNull()
+  await act(async () => { fireEvent.click(card().getByRole('button', { name: /최신 후보 새로고침/ })) })
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().getByText(/최신 결과를 확인하지 못했습니다/)).toBeTruthy()
+})
+
+it('rechecks a new completed trading date after the previous day exhausted its two attempts', async () => {
+  const waiting = daily('PULLBACK_WAITING', 0)
+  main.sections.pullback = waiting
+  respond(waiting)
+  respond(waiting)
+  const { rerender } = render(tree())
+  await tick(5000)
+  await tick(10_000)
+  expect(network).toHaveBeenCalledTimes(2)
+  vi.setSystemTime(new Date('2026-12-16T09:00:00+09:00'))
+  const next = { ...waiting, asOf: '2026-12-15' }
+  main = { ...main, asOf: '2026-12-16T09:00:00+09:00', sections: { ...main.sections, pullback: next } }
+  respond({ ...next, sourceStatus: 'PULLBACK_EMPTY' })
+  rerender(tree())
+  await tick(5000)
+  expect(network).toHaveBeenCalledTimes(3)
+  expect(card().getByText(/후보 0건 · 2026.12.15 기준/)).toBeTruthy()
+})
+
+it('keeps a confirmed manual scan against a delayed waiting poll, never across trading dates', async () => {
+  const waiting = daily('PULLBACK_WAITING', 0)
+  main.sections.pullback = waiting
+  respond(daily())
+  const { rerender } = render(tree())
+  await act(async () => { fireEvent.click(card().getByRole('button', { name: /최신 후보 새로고침/ })) })
+  expect(card().getByText('반등예시1')).toBeTruthy()
+  main = { ...main, asOf: '2026-12-15T09:00:30+09:00' }
+  rerender(tree())
+  expect(card().getByText('반등예시1')).toBeTruthy()
+  expect(card().getByText(/기존 결과를 유지합니다/)).toBeTruthy()
+  vi.setSystemTime(new Date('2026-12-16T09:00:00+09:00'))
+  main = { ...main, asOf: '2026-12-16T09:00:00+09:00', sections: { ...main.sections, pullback: { ...waiting, asOf: '2026-12-15' } } }
+  rerender(tree())
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().getByText(/완료 일봉 준비 중/)).toBeTruthy()
+})
+
+it('labels the old feed while a new Korean day awaits reconciliation', () => {
+  const { rerender } = render(tree())
+  vi.setSystemTime(new Date('2026-12-16T00:00:01+09:00'))
+  rerender(tree())
+  expect(card().getByText(/이전 조회.*2026.12.14 기준/)).toBeTruthy()
+  expect(document.querySelector('a[href="/#pullback"] small')?.textContent).toBe('이전 결과')
+})
+
+it('trusts a fresh Monday query with Friday as the previous completed trading day', () => {
+  vi.setSystemTime(new Date('2026-12-14T08:50:00+09:00'))
+  main.asOf = '2026-12-14T08:50:00+09:00'
+  const friday = daily()
+  friday.asOf = '2026-12-11'
+  friday.signals[0].capturedAt = friday.asOf
+  friday.signals[0].conditionChecks![3].observedAt = friday.asOf
+  main.sections.pullback = friday
+  render(tree())
+  expect(card().getByText(/KIS 완료 일봉 · 2026.12.11 기준/)).toBeTruthy()
+  expect(document.querySelector('a[href="/#pullback"] small')?.textContent).toBe('일봉 확인')
+})
+
+it('drops a manually verified snapshot when the next feed switches to preview', async () => {
+  main.sections.pullback = daily('PULLBACK_WAITING', 0)
+  respond(daily())
+  const { rerender } = render(tree())
+  await act(async () => { fireEvent.click(card().getByRole('button', { name: /최신 후보 새로고침/ })) })
+  expect(card().getByText('반등예시1')).toBeTruthy()
+  main = { ...main, preview: true, tier: 'NONE' }
+  rerender(tree())
+  expect(card().queryByText('반등예시1')).toBeNull()
+  expect(card().queryByText('종목 비공개')).toBeNull()
+  expect(card().getByText(/완료 일봉 준비 중/)).toBeTruthy()
+})

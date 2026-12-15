@@ -5,7 +5,7 @@ import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { useMainConditions } from '../hooks/useMainConditions'
 import type { ConditionSectionResponse, ConditionSignal } from '../api/conditionApi'
 import { confirmedPullback, snapshotTime, useHomeSectionRefresh, validPullback } from './useHomeSectionRefresh'
-import { memberTierOf } from '../lib/memberTier'
+import { memberTierOf, todayKst } from '../lib/memberTier'
 import { formatWon, getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
 import { guides } from '../discovery/site'
 import { DetectionEvidence } from '../components/app/DetectionEvidence'
@@ -114,7 +114,10 @@ function CategoryIcon({ type }: { type: Section['icon'] }) {
   return <span className={`category-icon category-icon-${type}`} aria-hidden="true" />
 }
 
-function pullbackPresentation(section?: ConditionSectionResponse) {
+function pullbackPresentation(section?: ConditionSectionResponse, previousQuery = false) {
+  if (previousQuery && section?.signals.length) {
+    return { state: '이전 결과', label: '이전 조회 · KIS 완료 일봉', message: '오늘의 기준일을 확인하지 못했습니다. 이전 조회 결과를 표시합니다.' }
+  }
   switch (section?.sourceStatus) {
     case 'PULLBACK_DAILY':
       return { state: '일봉 확인', label: 'KIS 완료 일봉', message: '' }
@@ -584,7 +587,10 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       && (pendingClosing || retainedClosing || sameScanReplay || !mainSection
         || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
     const apiSection = usesManual ? manual : mainSection
-    const pullback = section.id === 'pullback' ? pullbackPresentation(apiSection) : undefined
+    // Compare the request day, not the trading date. Weekends and holidays can share one completed bar.
+    const pullback = section.id === 'pullback' ? pullbackPresentation(apiSection, usesManual
+      ? card?.dataDay !== todayKst()
+      : snapshotTime(mainConditions?.asOf) < snapshotTime(todayKst())) : undefined
     const sourceStatus = apiSection?.sourceStatus
     const preclose = section.id === 'closing-bet' && sourceStatus ? PRECLOSE_PRESENTATION.get(sourceStatus) : undefined
     const precloseReplay = section.id === 'closing-bet' && sourceStatus === PRECLOSE_REPLAY_STATUS

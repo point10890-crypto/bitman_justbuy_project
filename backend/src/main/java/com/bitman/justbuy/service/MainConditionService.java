@@ -19,6 +19,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -48,6 +49,7 @@ public class MainConditionService {
     private static final String NOTICE =
         "조건검색 결과는 투자 참고용 정보이며, 특정 종목의 매수/매도 추천이나 수익 보장을 의미하지 않습니다.";
 
+    private final Clock clock;
     private final ConditionSearchPipeline conditionSearchPipeline;
     private final ShortTermRealtimeScanner shortTermRealtimeScanner;
     private final JonggaV2SearchService jonggaV2SearchService;
@@ -118,6 +120,16 @@ public class MainConditionService {
                          JonggaV2SearchService jonggaV2SearchService,
                          LeaderConditionEngine leaderConditionEngine,
                          TrackRecordService trackRecordService) {
+        this(conditionSearchPipeline, shortTermRealtimeScanner, jonggaV2SearchService, leaderConditionEngine,
+            trackRecordService, Clock.systemUTC());
+    }
+
+    MainConditionService(ConditionSearchPipeline conditionSearchPipeline,
+                         ShortTermRealtimeScanner shortTermRealtimeScanner,
+                         JonggaV2SearchService jonggaV2SearchService,
+                         LeaderConditionEngine leaderConditionEngine,
+                         TrackRecordService trackRecordService, Clock clock) {
+        this.clock = clock;
         this.conditionSearchPipeline = conditionSearchPipeline;
         this.shortTermRealtimeScanner = shortTermRealtimeScanner;
         this.jonggaV2SearchService = jonggaV2SearchService;
@@ -135,13 +147,7 @@ public class MainConditionService {
         ConditionSectionResponse closingBet = getSection(ConditionSection.CLOSING_BET);
 
         // Completed daily bars have a session date, not an intraday alert timestamp.
-        List<ConditionSignalDto> allSignals = new ArrayList<>();
-        allSignals.addAll(shortTerm.signals());
-        allSignals.addAll(swing.signals());
-        allSignals.addAll(leaders.signals());
-        allSignals.addAll(themes.signals());
-        allSignals.addAll(publishedClosingSignals(closingBet));
-        ConditionSectionResponse alerts = alertsSection(allSignals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
+        ConditionSectionResponse alerts = alertsSection(shortTerm, swing, leaders, themes, closingBet);
 
         return MainConditionResponse.full(
             asOf,
@@ -297,7 +303,7 @@ public class MainConditionService {
         boolean verifiedRealtime = isVerifiedShortTermPublication(section, raw);
         var signals = verifiedRealtime ? raw.signals() : liquidity.filterSignals(section.legacyMode(), raw.signals(), 3);
         if (captures != null) {
-            captures.record("publication",section.legacyMode(),"pool",Instant.now(),Map.of(
+            captures.record("publication",section.legacyMode(),"pool",clock.instant(),Map.of(
                 "sourceStatus",raw.sourceStatus(),"sourceAsOf",raw.asOf(),"signals",signals));
             captures.watch(signals);
         }
@@ -351,13 +357,7 @@ public class MainConditionService {
             ConditionSectionResponse leaders = getSection(ConditionSection.LEADERS);
             ConditionSectionResponse themes = getSection(ConditionSection.THEMES);
             ConditionSectionResponse closingBet = getSection(ConditionSection.CLOSING_BET);
-            List<ConditionSignalDto> signals = new ArrayList<>();
-            signals.addAll(shortTerm.signals());
-            signals.addAll(swing.signals());
-            signals.addAll(leaders.signals());
-            signals.addAll(themes.signals());
-            signals.addAll(publishedClosingSignals(closingBet));
-            return alertsSection(signals, alertSourceStatus(shortTerm, swing, leaders, themes, closingBet));
+            return alertsSection(shortTerm, swing, leaders, themes, closingBet);
         }
 
         if (section == ConditionSection.CLOSING_BET && jonggaPreclose != null) {
@@ -430,7 +430,7 @@ public class MainConditionService {
             && response.stockPicks() != null
             && !response.stockPicks().isEmpty();
         boolean hasVerifiedPicks = hasPicks && response.stockPicks().stream()
-            .anyMatch(pick -> AnalysisOutcome.isVerifiedPick(pick, Instant.now(), Long.MAX_VALUE));
+            .anyMatch(pick -> AnalysisOutcome.isVerifiedPick(pick, clock.instant(), Long.MAX_VALUE));
         List<ConditionSignalDto> signals = toSignals(section, response);
         String asOf = response != null && response.updatedAt() != null ? response.updatedAt() : nowKst();
         String sourceStatus = hasPicks && !hasVerifiedPicks ? "LEGACY_UNVERIFIED" : hasPicks
@@ -458,8 +458,22 @@ public class MainConditionService {
             .orElse(null);
     }
 
-    private ConditionSectionResponse alertsSection(List<ConditionSignalDto> candidates, String sourceStatus) {
-        String asOf = nowKst();
+    private ConditionSectionResponse alertsSection(ConditionSectionResponse... sections) {
+        Instant now = clock.instant();
+        LocalDate today = now.atZone(KST).toLocalDate();
+        String asOf = KST_FORMATTER.format(now);
+        List<ConditionSignalDto> candidates = new ArrayList<>();
+        String sourceStatus = "PRECOMPUTED";
+        for (var section : sections) {
+            // A saved card can outlive its publication window. Never promote it to a new alert.
+            if (!isAlertSource(section.sourceStatus())) continue;
+            if (!today.toString().equals(section.asOf()) && !currentCapture(section.asOf(), today, now)) continue;
+            for (var signal : section.signals()) {
+                if (isClosingReference(signal) || !currentCapture(signal.capturedAt(), today, now)) continue;
+                candidates.add(signal);
+                if ("REALTIME_SCAN".equals(section.sourceStatus())) sourceStatus = "REALTIME_SCAN";
+            }
+        }
         Map<String, ConditionSignalDto> unique = new LinkedHashMap<>();
         candidates.stream()
             .filter(signal -> signal.stockName() != null && !signal.stockName().isBlank())
@@ -486,9 +500,22 @@ public class MainConditionService {
         );
     }
 
-    private static List<ConditionSignalDto> publishedClosingSignals(ConditionSectionResponse closingBet) {
-        if (JonggaPrecloseScanner.REPLAY.equals(closingBet.sourceStatus())) return List.of();
-        return closingBet.signals().stream().filter(signal -> !isClosingReference(signal)).toList();
+    private static boolean isAlertSource(String status) {
+        return switch (status == null ? "" : status) {
+            case "PRECOMPUTED", "REALTIME_SCAN", "LEADER_SCAN", "ENGINE_SIGNAL",
+                 JonggaPrecloseScanner.POSITIVE, JonggaPrecloseScanner.PARTIAL, JonggaPrecloseScanner.LAST -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean currentCapture(String value, LocalDate today, Instant now) {
+        if (value == null) return false;
+        try {
+            Instant captured = Instant.parse(value);
+            return !captured.isAfter(now) && today.equals(captured.atZone(KST).toLocalDate());
+        } catch (DateTimeParseException ignored) {
+            return false;
+        }
     }
 
     private static boolean isClosingReference(ConditionSignalDto signal) {
@@ -623,7 +650,7 @@ public class MainConditionService {
             evidence,
             List.of("알림은 투자 지시가 아닌 조건 충족 안내입니다.", "포착 이후 가격 변동성이 커질 수 있습니다."),
             normalizeDisplay(signal.invalidation(), "사용자 알림 조건 해제"),
-            normalizeDisplay(signal.capturedAt(), nowKst())
+            signal.capturedAt()
         );
     }
 
@@ -644,7 +671,7 @@ public class MainConditionService {
         if (latest == null || !latest.path("signals").isArray() || latest.hasNonNull("message")) {
             return closingArchiveResponse("", List.of());
         }
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         LocalDate session = closingSession(latest.path("date").asText(""));
         if (session == null || session.isAfter(now.atZone(KST).toLocalDate())) {
             return closingArchiveResponse("", List.of());
@@ -783,7 +810,7 @@ public class MainConditionService {
 
         List<StockPick> eligiblePicks = picks.stream()
             // Proven historical rows retain STALE_CACHE; absent or invalid provenance cannot become signals.
-            .filter(pick -> AnalysisOutcome.isVerifiedPick(pick, Instant.now(), Long.MAX_VALUE))
+            .filter(pick -> AnalysisOutcome.isVerifiedPick(pick, clock.instant(), Long.MAX_VALUE))
             .filter(pick -> isEligiblePick(section, pick))
             .limit(liquidity == null ? 3 : Long.MAX_VALUE)
             .toList();
@@ -830,7 +857,7 @@ public class MainConditionService {
                 evidenceFor(section),
                 riskFlagsFor(section),
                 invalidationFor(section),
-                response != null && response.updatedAt() != null ? response.updatedAt() : nowKst()
+                response.updatedAt()
             ));
         }
         return signals;
@@ -974,8 +1001,8 @@ public class MainConditionService {
         };
     }
 
-    private static String nowKst() {
-        return KST_FORMATTER.format(Instant.now());
+    private String nowKst() {
+        return KST_FORMATTER.format(clock.instant());
     }
 
     private static String normalizeDisplay(String value, String fallback) {

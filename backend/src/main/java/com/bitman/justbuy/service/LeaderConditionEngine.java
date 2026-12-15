@@ -16,6 +16,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.text.NumberFormat;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -54,6 +55,7 @@ public class LeaderConditionEngine {
     private static final int VERIFY_LIMIT = 6;
     private static final int SIGNAL_LIMIT = 3;
 
+    private final Clock clock;
     private final KisApiService kisApiService;
     private final DeepSeekConditionVerifier verifier;
     private KiwoomConditionEnricher kiwoomEnricher;
@@ -81,6 +83,11 @@ public class LeaderConditionEngine {
     }
 
     LeaderConditionEngine(KisApiService kisApiService, DeepSeekConditionVerifier verifier) {
+        this(kisApiService, verifier, Clock.systemUTC());
+    }
+
+    LeaderConditionEngine(KisApiService kisApiService, DeepSeekConditionVerifier verifier, Clock clock) {
+        this.clock = clock;
         this.kisApiService = kisApiService;
         this.verifier = verifier;
     }
@@ -97,13 +104,22 @@ public class LeaderConditionEngine {
         }
     }
 
+    // The fixed-delay timer is relative to process startup, not the exchange open.
+    @Scheduled(cron = "45 0 9 * * MON-FRI", zone = "Asia/Seoul", scheduler = "marketScanScheduler")
+    public void openingScan() {
+        scheduledScan();
+    }
+
     @Scheduled(
+        scheduler = "marketScanScheduler",
         fixedDelayString = "${bitman.leaders.engine.interval-ms:600000}",
         initialDelayString = "${bitman.leaders.engine.initial-delay-ms:60000}"
     )
-    public void scheduledScan() {
-        ZonedDateTime now = ZonedDateTime.now(KST);
+    public synchronized void scheduledScan() {
+        ZonedDateTime now = clock.instant().atZone(KST);
         if (!isTradingSession(now)) return;
+        if (now.getHour() == 9 && now.getMinute() == 0
+            && !latest.scannedAt().isBefore(now.withSecond(0).withNano(0).toInstant())) return;
         try {
             scanNow();
         } catch (Exception e) {
@@ -112,20 +128,23 @@ public class LeaderConditionEngine {
     }
 
     public synchronized LeaderSnapshot scanNow() {
-        ZonedDateTime now = ZonedDateTime.now(KST);
+        ZonedDateTime now = clock.instant().atZone(KST);
         resetDailySeen(now.toLocalDate());
 
         if (!isTradingSession(now)) {
-            latest = new LeaderSnapshot(nowKst(now), now.toInstant(), "LEADER_WAITING", false, latest.signals());
-            return latest;
+            return waiting(now);
         }
 
         List<KisApiService.ConditionCandidate> candidates =
             kisApiService.fetchDoubleNetBuyCandidates(CANDIDATE_LIMIT, FLOW_DAYS);
-        List<ConditionSignalDto> signals = buildSignals(candidates, now);
+        ZonedDateTime checked = clock.instant().atZone(KST);
+        if (!sameSession(now, checked)) return waiting(checked);
+        List<ConditionSignalDto> signals = buildSignals(candidates, checked);
+        ZonedDateTime published = clock.instant().atZone(KST);
+        if (!sameSession(now, published) || published.isBefore(checked)) return waiting(published);
         latest = new LeaderSnapshot(
-            nowKst(now),
-            now.toInstant(),
+            nowKst(checked),
+            checked.toInstant(),
             signals.isEmpty() ? "LEADER_EMPTY" : "LEADER_SCAN",
             true,
             signals
@@ -301,11 +320,21 @@ public class LeaderConditionEngine {
         );
     }
 
+    private LeaderSnapshot waiting(ZonedDateTime time) {
+        latest = new LeaderSnapshot(nowKst(time), time.toInstant(), "LEADER_WAITING", false, List.of());
+        return latest;
+    }
+
+    private boolean sameSession(ZonedDateTime start, ZonedDateTime end) {
+        return !end.isBefore(start) && start.toLocalDate().equals(end.toLocalDate()) && isTradingSession(end)
+            && Duration.between(start, end).compareTo(freshTtl()) <= 0;
+    }
+
     public Optional<LeaderSnapshot> latestFresh() {
         LeaderSnapshot snapshot = latest;
         if (snapshot.signals().isEmpty()) return Optional.empty();
         if (!"LEADER_SCAN".equals(snapshot.sourceStatus())) return Optional.empty();
-        if (Duration.between(snapshot.scannedAt(), Instant.now()).compareTo(freshTtl()) > 0) {
+        if (!snapshot.tradingSession() || !sameSession(snapshot.scannedAt().atZone(KST), clock.instant().atZone(KST))) {
             return Optional.empty();
         }
         return Optional.of(snapshot);

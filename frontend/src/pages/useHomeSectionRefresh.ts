@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchConditionSection, type ConditionSectionResponse, type MainConditionResponse } from '../api/conditionApi'
 import { getStoredToken } from '../contexts/AuthContext'
 import { isConditionDateOnly } from '../lib/conditionPresentation'
-import { parseCalendarDate } from '../lib/memberTier'
+import { parseCalendarDate, todayKst } from '../lib/memberTier'
 
 type Snapshot = MainConditionResponse | null
 type SectionState = {
   feed: Snapshot
   pending: boolean
   data?: ConditionSectionResponse
+  dataDay?: string
   failed?: boolean
 }
 
@@ -21,6 +22,7 @@ export function snapshotTime(value?: string | null) {
 export function validPullback(section: ConditionSectionResponse) {
   if (section.slug !== 'pullback' || section.mode !== 'PULLBACK_REBOUND' || !Array.isArray(section.signals)) return false
   const day = section.asOf
+  if (day != null && day >= todayKst()) return false
   if (section.sourceStatus === 'PULLBACK_WAITING' || section.sourceStatus === 'DATA_UNAVAILABLE') {
     return !section.signals.length && (day == null || !!parseCalendarDate(day))
   }
@@ -53,16 +55,29 @@ export function useHomeSectionRefresh(feed: Snapshot, canRefreshPullback = false
 
   useEffect(() => {
     const pending = active.current
-    setCards(previous => Object.keys(previous).length ? {} : previous)
+    setCards((previous): Record<string, SectionState> => {
+      if (!Object.keys(previous).length) return previous
+      const last = previous.pullback
+      const incoming = feed?.sections.pullback
+      // A poll can start before a successful card GET and still return WAITING afterwards.
+      if (feed && !feed.preview && (!feed.tier || feed.tier === 'ACTIVE')
+        && last?.dataDay === todayKst() && last.data?.signals.length && incoming
+        && incoming.asOf === last.data.asOf
+        && (incoming.sourceStatus === 'PULLBACK_WAITING' || incoming.sourceStatus === 'DATA_UNAVAILABLE')) {
+        return { pullback: { ...last, feed, pending: false, failed: true } }
+      }
+      return {}
+    })
     return () => pending.clear()
   }, [feed])
 
   const refresh = useCallback(async (slug: string) => {
     if (active.current.has(slug)) return
     const request = Symbol(slug)
+    const requestedOn = todayKst()
     active.current.set(slug, request)
     setCards(previous => ({
-      ...previous, [slug]: { feed, pending: true, data: previous[slug]?.data },
+      ...previous, [slug]: { feed, pending: true, data: previous[slug]?.data, dataDay: previous[slug]?.dataDay },
     }))
 
     let latest: ConditionSectionResponse | undefined
@@ -88,23 +103,26 @@ export function useHomeSectionRefresh(feed: Snapshot, canRefreshPullback = false
       const keep = !latest || waitingAgain || (Number.isFinite(lastTime) && (!Number.isFinite(nextTime) || nextTime < lastTime))
       return {
         ...previous,
-        [slug]: { feed, pending: false, data: keep ? last : latest, failed: keep },
+        [slug]: { feed, pending: false, data: keep ? last : latest, dataDay: keep ? previous[slug]?.dataDay : requestedOn, failed: keep },
       }
     })
   }, [feed])
 
   // On a cold cache, give the completed daily scan two chances before normal /main polling.
-  const retries = useRef(0)
+  const retries = useRef({ day: '', attempts: 0 })
   const pullback = cards.pullback?.feed === feed ? cards.pullback : undefined
   useEffect(() => {
-    if (!canRefreshPullback || !feed || pullback?.pending || pullback?.failed || retries.current >= 2) return
+    if (!canRefreshPullback || !feed || pullback?.pending || pullback?.failed) return
     const section = pullback?.data ?? feed.sections.pullback
     if (section?.sourceStatus !== 'PULLBACK_WAITING' || !validPullback(section)) return
+    const day = section.asOf ?? todayKst()
+    if (retries.current.day !== day) retries.current = { day, attempts: 0 }
+    if (retries.current.attempts >= 2) return
     const timer = window.setTimeout(() => {
       if (document.hidden) return
-      retries.current += 1
+      retries.current.attempts += 1
       void refresh('pullback')
-    }, retries.current === 0 ? 5_000 : 10_000)
+    }, retries.current.attempts === 0 ? 5_000 : 10_000)
     return () => window.clearTimeout(timer)
   }, [canRefreshPullback, feed, pullback, refresh])
 

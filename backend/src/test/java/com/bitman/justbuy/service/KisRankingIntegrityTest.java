@@ -195,15 +195,16 @@ class KisRankingIntegrityTest {
         KisApiService spyService = spy(service);
         var first = new KisApiService.RankedStock("약한후보", "005930", "10000", "1", "5000", 10);
         var stronger = new KisApiService.RankedStock("강한후보", "000660", "10000", "1", "5000", 1000);
-        doReturn(List.of(first, stronger)).when(spyService).fetchForeignNetBuyRankingStocks(anyInt());
-        doReturn(List.of()).when(spyService).fetchVolumeRankingStocks(anyInt());
-        doReturn(List.of()).when(spyService).fetchGainersRankingStocks(anyInt());
+        doReturn(new KisApiService.SourceBatch<>(List.of(first, stronger), java.time.Instant.now(), true))
+            .when(spyService).fetchForeignNetBuyRankingSnapshot(anyInt(), anyLong());
+        doReturn(KisApiService.SourceBatch.unavailable()).when(spyService).fetchRealtimeVolumeRankingSnapshot(anyInt(), anyLong());
+        doReturn(KisApiService.SourceBatch.unavailable()).when(spyService).fetchRealtimeGainersRankingSnapshot(anyInt(), anyLong());
         doReturn(new KisApiService.InvestorFlowSnapshot("005930", 10, 10, -20, 3, "쌍끌이"))
-            .when(spyService).fetchInvestorFlowSnapshot("005930", 3);
+            .when(spyService).fetchInvestorFlowSnapshot(eq("005930"), eq(3), any(java.time.LocalDate.class), anyLong());
         doReturn(new KisApiService.InvestorFlowSnapshot("000660", 1000, 1000, -2000, 3, "쌍끌이"))
-            .when(spyService).fetchInvestorFlowSnapshot("000660", 3);
+            .when(spyService).fetchInvestorFlowSnapshot(eq("000660"), eq(3), any(java.time.LocalDate.class), anyLong());
         doReturn(Map.of("currentPrice", "10000", "changeRate", "1%"))
-            .when(spyService).fetchCurrentPrice(anyString());
+            .when(spyService).fetchCurrentPrice(anyString(), anyLong());
 
         assertThat(spyService.fetchDoubleNetBuyCandidates(1, 3))
             .extracting(KisApiService.ConditionCandidate::code).containsExactly("000660");

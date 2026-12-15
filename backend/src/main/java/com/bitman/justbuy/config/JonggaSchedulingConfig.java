@@ -7,7 +7,17 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 /** The 14:50 multi-agent analysis can occupy the regular scheduler for several minutes. */
 @Configuration(proxyBeanMethods = false)
 public class JonggaSchedulingConfig {
-    // Preserve Boot's default scheduler and its configuration for every other @Scheduled job.
+    // Leave the default queue for scheduled analyses. A slow investor-flow request
+    // must not delay the breakout scan or the lightweight daily warm-up.
+    @Bean(defaultCandidate = false)
+    public ThreadPoolTaskScheduler marketScanScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(3);
+        scheduler.setThreadNamePrefix("market-scan-");
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
+
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler jonggaPrecloseScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
