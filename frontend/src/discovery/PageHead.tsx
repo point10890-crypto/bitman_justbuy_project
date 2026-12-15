@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router-dom'
 import { SUBSCRIPTION_PLANS } from '../lib/subscriptionPlans'
-import { brand, install, landing, origin } from './site'
+import { brand, guidesUpdated, install, landing, origin } from './site'
 
 type Page = typeof landing
 
@@ -12,7 +12,7 @@ function structuredData(page: Page) {
   if (page.path === install.path) return { ...common, '@type': 'WebPage', name: page.title }
   if (page.path !== landing.path) {
     return {
-      ...common, '@type': 'Article', headline: page.title, datePublished: '2026-12-14', author: publisher, publisher,
+      ...common, '@type': 'Article', headline: page.title, datePublished: '2026-12-14', dateModified: guidesUpdated, author: publisher, publisher,
       image: origin + '/images/bitman-agent-v1.png',
       about: { '@type': 'WebApplication', '@id': origin + landing.path + '#app', name: brand },
     }

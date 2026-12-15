@@ -1,6 +1,6 @@
 # BitMan 오늘 뭐사? 공개 검색과 AI 인용 설계
 
-2026년 12월 14일 기준
+2026년 12월 15일 기준
 
 ## 목표와 공개 범위
 
@@ -8,9 +8,9 @@
 
 | 이용자가 하는 질문 | 대표 문서 | 확인할 내용 |
 | --- | --- | --- |
-| 국내 주식 AI 조건검색 앱에서 무료로 어디까지 볼 수 있나? | [서비스 소개](https://bitman-justbuy.pages.dev/landing) | 다섯 가지 화면, 미리보기 범위, 이용권과 승인 절차 |
+| 국내 주식 AI 조건검색 앱에서 무료로 어디까지 볼 수 있나? | [서비스 소개](https://bitman-justbuy.pages.dev/landing) | 여섯 가지 화면, 미리보기 범위, 이용권과 승인 절차 |
 | 외국인·기관 수급이나 급등 후 눌림목을 어떻게 검색하나? | [문장으로 조건검색](https://bitman-justbuy.pages.dev/guides/stock-screening) | 앱의 입력 예시와 일부 확인, 0건, 자료 조회 실패의 차이 |
-| 단타와 스윙은 무엇이 다른가? 종가매매 TOP3는 모두 같은 조건인가? | [검색 기준 비교](https://bitman-justbuy.pages.dev/guides/screening-modes) | 다섯 화면 비교, 관찰·순위 후보와 이전 회차 해석 |
+| 단타와 스윙은 무엇이 다른가? 종가매매 TOP3는 모두 같은 조건인가? | [검색 기준 비교](https://bitman-justbuy.pages.dev/guides/screening-modes) | 여섯 화면 비교, 눌림목 반등의 일봉 기준, 관찰·순위 후보와 이전 회차 해석 |
 | AI가 제시한 근거는 어디에서 확인하나? | [근거 확인](https://bitman-justbuy.pages.dev/guides/stock-evidence) | 조건별 판정, 관측 시각, KIS와 DART 원자료 확인 |
 | 아이폰이나 안드로이드에 어떻게 설치하나? | [앱 설치](https://bitman-justbuy.pages.dev/install) | 휴대폰 설치와 실행 점검 |
 

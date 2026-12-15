@@ -1,4 +1,4 @@
-import { brand, guides, install, landing } from './site'
+import { brand, guides, guidesUpdated, install, landing } from './site'
 import { PageHead } from './PageHead'
 
 function SearchGuide() {
@@ -22,6 +22,8 @@ function SearchGuide() {
     </section>
     <section>
       <h2>급등 후 눌림목 반등 종목은 어떻게 찾나요?</h2>
+      <p>홈에서 스윙 다음에 있는 ‘눌림목 반등’을 누르세요. 조건을 충족한 후보를 기준일 거래대금 순으로 최대 3개 보여줍니다. <a href={guides.modes.path + '#pullback'}>급등·조정·반등 기준 보기</a></p>
+      <p>조건을 직접 입력하려면 다음 순서로 검색하세요.</p>
       <ol>
         <li>홈에서 ‘급등 후 눌림목 반등 종목’ 예시를 누르세요. ‘급등 후 눌림목에서 반등하는 종목’을 직접 입력한 뒤 ‘AI 조건검색’을 눌러도 됩니다.</li>
         <li>결과에서 조회 범위와 적용한 조건을 확인합니다. 급등, 조정, 반등이 순서대로 확인됐는지 살펴보세요.</li>
@@ -41,19 +43,30 @@ function SearchGuide() {
 
 function ModeGuide() {
   return <>
-    <p className="lead">단타는 장중의 짧은 가격 움직임을, 스윙은 여러 거래일에 걸친 추세와 조정을 살핍니다. 주도주와 테마주는 자금이 어디에 모이는지, 어떤 이슈로 종목들이 연결되는지를 보여줍니다.</p>
+    <p className="lead">단타는 장중의 짧은 가격 움직임을, 스윙은 여러 거래일에 걸친 추세와 조정을 살핍니다. 급등한 뒤 가격이 내려갔다가 다시 오른 종목만 찾으려면 ‘눌림목 반등’을 여세요.</p>
     <section>
       <h2>BitMan 홈에서 어떤 화면을 열까요?</h2>
       <table>
         <thead><tr><th scope="col">화면</th><th scope="col">먼저 확인할 질문</th></tr></thead>
         <tbody>
           <tr><th scope="row">단타</th><td>장중 가격이 움직일 때 거래대금도 함께 늘었나요?</td></tr>
-          <tr><th scope="row">스윙</th><td>최근 상승 후 조정을 거쳤나요? 다시 반등한 흔적이 있나요?</td></tr>
+          <tr><th scope="row">스윙</th><td>여러 거래일에 걸쳐 상승 추세가 이어지나요? 조정을 거쳤나요?</td></tr>
+          <tr><th scope="row">눌림목 반등</th><td>급등한 날의 종가에서 3~10% 조정된 뒤 1% 이상 반등했나요?</td></tr>
           <tr><th scope="row">주도주</th><td>거래가 집중된 종목에서 외국인이나 기관의 수급도 확인되나요?</td></tr>
           <tr><th scope="row">테마주</th><td>종목들이 어떤 뉴스나 공시로 연결되나요? 해당 회사에 직접 관련된 자료가 있나요?</td></tr>
           <tr><th scope="row">종가매매</th><td>장 마감 전 어느 시점에 포착됐나요? 어떤 기준으로 목록에 올랐나요?</td></tr>
         </tbody>
       </table>
+    </section>
+    <section id="pullback">
+      <h2>눌림목 반등은 어떤 순서로 확인하나요?</h2>
+      <p>한국투자증권(KIS)이 제공하는 전 거래일까지의 수정 일봉을 사용합니다. 기준일은 마지막으로 확인한 거래일입니다.</p>
+      <ol>
+        <li>기준일보다 2~20거래일 앞선 기간에 하루 8% 이상 오른 날을 찾습니다. 여러 날이면 그중 가장 높은 종가를 고릅니다.</li>
+        <li>기준일 직전 거래일의 종가가 그 가격보다 3~10% 낮은지 확인합니다.</li>
+        <li>기준일 종가가 직전 거래일 종가보다 1% 이상 올랐는지 확인합니다.</li>
+      </ol>
+      <p>조회한 후보군 중 20거래일 평균 거래대금이 50억 원 이상이고 위 조건을 모두 충족한 종목만 남깁니다. 기준일 거래대금이 큰 순서로 최대 3개를 보여줍니다.</p>
     </section>
     <section>
       <h2>같은 종목이 두 곳에 나타나면 어떻게 읽나요?</h2>
@@ -94,6 +107,7 @@ function EvidenceGuide() {
     <section>
       <h2>화면을 방금 열었는데 왜 시간이 다를까요?</h2>
       <p>조회 시각은 결과를 요청한 때이고, 기준 시각은 자료를 관측한 때입니다. 종목이 처음 포착된 후 거래대금만 다시 조회하면 두 항목의 시각이 다를 수 있습니다.</p>
+      <p>‘눌림목 반등’의 반등 종가는 <a href={guides.modes.path + '#pullback'}>일봉 기준</a>으로 계산합니다. 장중 시세와 비교하기 전에 화면의 기준일을 확인하세요.</p>
       <p>마지막으로 ‘위험·무효화 조건’을 확인하세요. 자료가 오래됐거나 포착 당시의 전제가 달라졌다면 기존 요약을 현재 상황에 그대로 적용하기 어렵습니다.</p>
     </section>
   </>
@@ -123,7 +137,7 @@ export function Guide({ topic }: { topic: keyof typeof guides }) {
         <article>
           <h1>{page.title}</h1>
           <div className="byline">
-            <span>BitMan 작성 · <time dateTime="2026-12-14">2026년 12월 14일</time></span>
+            <span>BitMan 작성 · <time dateTime={guidesUpdated}>{guidesUpdated.replaceAll('-', '.')}</time> 수정</span>
             <button type="button" id="copy-link" hidden>링크 복사</button>
           </div>
           <p id="copy-status" role="status" />

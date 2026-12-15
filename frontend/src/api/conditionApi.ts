@@ -87,6 +87,7 @@ export interface MainConditionResponse {
   sections: {
     shortTerm: ConditionSectionResponse
     swing: ConditionSectionResponse
+    pullback?: ConditionSectionResponse
     leaders: ConditionSectionResponse
     themes: ConditionSectionResponse
     closingBet: ConditionSectionResponse

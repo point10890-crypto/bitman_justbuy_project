@@ -2382,7 +2382,8 @@
   bottom: 0;
   z-index: 50;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
   padding: 10px 4px max(10px, env(safe-area-inset-bottom));
   background: rgba(5, 6, 8, .98);
   border-top: 2px solid var(--maker-line);
@@ -2397,8 +2398,10 @@
   display: grid;
   place-items: center;
   gap: 6px;
-  font-size: clamp(12px, 3vw, 20px);
-  font-weight: 950;
+  padding-inline: 0;
+  white-space: nowrap;
+  font-size: clamp(13px, 1.45vw, 17px);
+  font-weight: 750;
   text-decoration: none;
 }
 
@@ -2469,6 +2472,8 @@
 .target-icon::after { width: 4px; height: 4px; border-radius: 50%; left: 15px; top: 15px; background: currentColor; }
 .swing-icon::before { width: 24px; height: 16px; left: 5px; top: 11px; border-style: dashed; }
 .swing-icon::after { width: 14px; height: 14px; right: 4px; top: 6px; border-radius: 50%; background: currentColor; }
+.pullback-icon::before { width: 24px; height: 14px; left: 4px; top: 7px; border-top: 0; border-right: 0; transform: rotate(-45deg); }
+.pullback-icon::after { width: 11px; height: 11px; right: 5px; top: 9px; border-bottom: 0; border-left: 0; }
 .chart-icon::before { width: 28px; height: 28px; left: 3px; top: 3px; border-radius: 50%; border-right-color: transparent; transform: rotate(45deg); }
 .chart-icon::after { width: 14px; height: 28px; right: 3px; top: 3px; border-left: 0; border-top: 0; border-bottom: 0; }
 .bell-icon::before { width: 22px; height: 25px; left: 6px; top: 4px; border-radius: 16px 16px 8px 8px; }

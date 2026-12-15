@@ -11,11 +11,11 @@ const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
 
 const featureCards = [
   { title: '단타', desc: '장중 거래대금과 가격 움직임을 보고 돌파 후보를 찾습니다.' },
-  { title: '스윙', desc: '가격이 조정을 거친 뒤 반등하거나 추세를 회복하는지 살핍니다.' },
+  { title: '스윙', desc: '여러 거래일에 걸쳐 가격이 조정을 거친 뒤 추세를 회복하는지 살핍니다.' },
+  { title: '눌림목 반등', desc: '급등 후 조정을 거쳐 다시 오른 종목을 전 거래일까지의 일봉으로 찾습니다.' },
   { title: '주도주', desc: '거래대금과 외국인·기관 수급을 확인해 자금이 몰린 종목을 찾습니다.' },
   { title: '테마주', desc: '뉴스나 공시에서 어떤 이슈로 종목들이 함께 묶였는지 확인합니다.' },
   { title: '종가매매', desc: '장 마감 전 포착된 종목과 별도 관찰·순위 후보를 구분해 봅니다.' },
-  { title: 'AI 요약', desc: '종목이 포착된 이유와 주의점을 읽고, 실제 관측값과 비교합니다.' },
 ]
 
 const examples = [
@@ -110,6 +110,7 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
         <div className="bm-section-head">
 
           <h2>어떤 기준으로 종목을 찾을 수 있나요?</h2>
+          <p>여섯 가지 화면에서 후보를 찾고, AI 요약에 나온 포착 이유와 주의점을 실제 관측값과 비교해 보세요.</p>
         </div>
         <div className="bm-feature-grid">
           {featureCards.map(card => (

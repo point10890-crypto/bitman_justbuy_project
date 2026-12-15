@@ -279,7 +279,7 @@ export default function SubscribePage() {
             <p className="subscription-terms">두 이용권의 기능은 같습니다. 한 번만 납부하며 자동 결제는 없습니다.</p>
             {upgrading && <SubscriptionUpgradeDetails endDate={user?.subscriptionEndDate} />}
             {!expired && !upgrading && <ul className="subscription-features">
-              <PlanFeature>단타·스윙·주도주·테마주·종가매매 후보 확인</PlanFeature>
+              <PlanFeature>단타·스윙·눌림목 반등·주도주·테마주·종가매매 후보 확인</PlanFeature>
               <PlanFeature>종목별 검출 근거와 위험 요인 확인</PlanFeature>
               <PlanFeature>시세·수급·공시를 활용한 AI 요약</PlanFeature>
             </ul>}

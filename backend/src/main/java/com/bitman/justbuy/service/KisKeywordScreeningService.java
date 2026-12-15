@@ -61,12 +61,22 @@ public class KisKeywordScreeningService {
             sourceNotes = List.copyOf(sourceNotes);
         }
     }
-    public record Measurement(BigDecimal value, LocalDate asOf, LocalDate eventDate, Instant fetchedAt, String observedValue) {}
+    // 패턴의 근거와 거래대금을 같은 수정 일봉에서 얻는다. 설명 문장을 다시 파싱하지 않는다.
+    public record PullbackObservation(String name, LocalDate surgeDay, LocalDate dipDay, BigDecimal surgeClose,
+                                      BigDecimal dipClose, BigDecimal reboundClose, String surgeRate,
+                                      String dipRate, String reboundRate, BigDecimal turnover, BigDecimal average20) {}
+    public record Measurement(BigDecimal value, LocalDate asOf, LocalDate eventDate, Instant fetchedAt,
+                              String observedValue, PullbackObservation pullback) {
+        public Measurement(BigDecimal value, LocalDate asOf, LocalDate eventDate, Instant fetchedAt, String observedValue) {
+            this(value, asOf, eventDate, fetchedAt, observedValue, null);
+        }
+    }
     public record Batch(Map<String, Map<String, Measurement>> byCode, int examinedCount, boolean truncated) {
         public Batch { byCode = Map.copyOf(byCode); }
     }
     private record Seed(String code, KeywordSearchDataService.Quote quote) {}
-    private record Bar(BigDecimal high, BigDecimal close, BigDecimal volume, Instant fetchedAt) {}
+    private record Bar(BigDecimal high, BigDecimal close, BigDecimal volume, Instant fetchedAt,
+                       BigDecimal turnover, String name) {}
     private record PageKey(String code, LocalDate start, LocalDate end) {}
 
     private final KisApiService kis;
@@ -179,6 +189,7 @@ public class KisKeywordScreeningService {
         if (!"0".equals(body.path("rt_cd").asText()) || !code.equals(body.path("output1").path("stck_shrn_iscd").asText())
             || !rows.isArray() || rows.size() > PAGE_SIZE) return Map.of();
 
+        String name = body.path("output1").path("hts_kor_isnm").asText("").trim();
         Set<LocalDate> expected = Set.copyOf(days);
         Set<LocalDate> seen = new HashSet<>();
         Map<LocalDate, Bar> parsed = new HashMap<>();
@@ -189,7 +200,7 @@ public class KisKeywordScreeningService {
             try { day = LocalDate.parse(rawDay, DAY); }
             catch (DateTimeParseException ignored) { return Map.of(); }
             if (!expected.contains(day) || !seen.add(day)) return Map.of();
-            Bar bar = parseBar(row, response.fetchedAt());
+            Bar bar = parseBar(row, response.fetchedAt(), name);
             if (bar != null) parsed.put(day, bar);
         }
         Map<LocalDate, Bar> result = Map.copyOf(parsed);
@@ -197,13 +208,13 @@ public class KisKeywordScreeningService {
         return result;
     }
 
-    private static Bar parseBar(JsonNode row, Instant fetchedAt) {
+    private static Bar parseBar(JsonNode row, Instant fetchedAt, String name) {
         BigDecimal open = positiveInteger(row.path("stck_oprc").asText()), high = positiveInteger(row.path("stck_hgpr").asText());
         BigDecimal low = positiveInteger(row.path("stck_lwpr").asText()), close = positiveInteger(row.path("stck_clpr").asText());
         BigDecimal volume = positiveInteger(row.path("acml_vol").asText());
         if (open == null || high == null || low == null || close == null || volume == null
             || high.compareTo(open.max(close)) < 0 || low.compareTo(open.min(close)) > 0) return null;
-        return new Bar(high, close, volume, fetchedAt);
+        return new Bar(high, close, volume, fetchedAt, positiveInteger(row.path("acml_tr_pbmn").asText()), name);
     }
 
     /** Newest session first. The two moving averages each include their own closing price. */
@@ -247,12 +258,14 @@ public class KisKeywordScreeningService {
         Instant fetchedAt = mostRecentFetch(bars);
         BigDecimal surge = null;
         LocalDate surgeDay = null;
+        BigDecimal beforeSurge = null;
         for (int i = 0; i < PULLBACK_DAYS - 1; i++) {
             BigDecimal close = bars.get(i).close(), prior = bars.get(i + 1).close();
             if (compareRatio(close, prior, 130) > 0 || compareRatio(close, prior, 70) < 0) return null;
             if (i >= 2 && compareRatio(close, prior, 108) >= 0 && (surge == null || close.compareTo(surge) > 0)) {
                 surge = close;
                 surgeDay = window.get(i);
+                beforeSurge = prior;
             }
         }
         if (surge == null) return new Measurement(BigDecimal.ZERO, last, null, fetchedAt,
@@ -262,7 +275,14 @@ public class KisKeywordScreeningService {
             && compareRatio(latest, previous, 101) >= 0;
         String observation = surgeDay + " 급등일 종가 " + surge.toPlainString() + "원 · 눌림 "
             + change(previous, surge) + " · 직전 완료일 반등 " + change(latest, previous);
-        return new Measurement(pass ? BigDecimal.ONE : BigDecimal.ZERO, last, pass ? last : null, fetchedAt, observation);
+        if (!pass) return new Measurement(BigDecimal.ZERO, last, null, fetchedAt, observation);
+        List<BigDecimal> priorAmounts = bars.subList(1, 21).stream().map(Bar::turnover).toList();
+        BigDecimal average20 = priorAmounts.contains(null) ? null : priorAmounts.stream()
+            .reduce(BigDecimal.ZERO, BigDecimal::add).divide(BigDecimal.valueOf(20));
+        var details = new PullbackObservation(bars.getFirst().name(), surgeDay, window.get(1), surge,
+            previous, latest, change(surge, beforeSurge), change(previous, surge), change(latest, previous),
+            bars.getFirst().turnover(), average20);
+        return new Measurement(BigDecimal.ONE, last, last, fetchedAt, observation, details);
     }
 
     private static Measurement recentHigh(List<LocalDate> sessions, Map<LocalDate, Bar> byDay) {

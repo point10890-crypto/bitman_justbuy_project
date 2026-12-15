@@ -15,6 +15,7 @@ public final class ConditionLiquidityPolicy {
     public static final Map<String, Rule> RULES = Map.of(
         "BREAKOUT", new Rule(100, 0, 300, 0),
         "REVERSAL_EDGE", new Rule(0, 50, 100, 0),
+        "PULLBACK_REBOUND", new Rule(0, 50, 100, 0),
         "FLOW_LEADER", new Rule(500, 200, 1000, 0),
         "CATALYST_BURST", new Rule(100, 0, 300, 0),
         "JONGGA_V2", new Rule(100, 0, 300, 500));

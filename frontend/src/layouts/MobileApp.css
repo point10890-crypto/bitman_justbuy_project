@@ -2,7 +2,6 @@
 .mobile-app-nav { display: none; }
 .mobile-more-icon::before { content: '···'; font-size: 26px; line-height: 20px; }
 .search-app-shell :is(button, a, summary):focus-visible { outline: 2px solid #f3cf48; outline-offset: 3px; }
-.search-app-shell .agent-home .agent-mode-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
 @media (max-width: 600px) {
   .search-app-shell:not(.admin-mode-shell) { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
@@ -15,7 +14,7 @@
   .search-app-shell:not(.admin-mode-shell) .search-header-top { padding: 8px 16px; min-height: 56px; }
   .search-app-shell .header-date, .search-app-shell .app-logo-lockup small { display: none; }
   .search-app-shell .hamburger-button { width: 44px; height: 44px; }
-  .search-app-shell .header-menu-panel { position: fixed; top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; max-height: min(70dvh, 640px); overflow-y: auto; overscroll-behavior: contain; border-radius: 18px; padding: 12px; z-index: 140; }
+  .search-app-shell .header-menu-panel { position: fixed; top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); left: 12px; right: 12px; width: auto; max-height: min(70dvh, 640px, calc(100dvh - 88px - env(safe-area-inset-bottom))); overflow-y: auto; overscroll-behavior: contain; border-radius: 18px; padding: 12px; z-index: 140; }
   .search-app-shell .header-menu-panel button { min-height: 52px; }
   .search-app-shell .header-menu-panel strong { font-size: 15px; }
   .search-app-shell .header-menu-panel button > span { font-size: 12px; }
@@ -40,8 +39,7 @@
   .search-app-shell .agent-home .keyword-search-examples { scrollbar-width: none; }
   .search-app-shell .agent-home .keyword-search-examples::-webkit-scrollbar { display: none; }
   .search-app-shell .agent-home .keyword-search-examples button { flex-shrink: 0; min-height: 44px; font-size: 12px; }
-  .search-app-shell .agent-home .agent-mode-nav { display: flex; overflow-x: auto; gap: 6px; padding: 6px 0; margin: 12px 0; scroll-snap-type: x proximity; }
-  .search-app-shell .agent-home .agent-mode-nav a { flex: 1 0 64px; min-height: 46px; padding: 8px; font-size: 14px; white-space: nowrap; scroll-snap-align: start; }
+  .search-app-shell .agent-home .agent-mode-nav a { min-height: 46px; }
   .search-app-shell .agent-home .agent-mode-dot { display: none; }
   .search-app-shell .agent-home .agent-section-heading p { font-size: 14px; line-height: 1.6; }
   .search-app-shell .agent-home .agent-condition-grid { gap: 18px; }

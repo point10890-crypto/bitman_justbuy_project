@@ -4,7 +4,7 @@ import { useAnalysis, type AnalysisResult } from '../hooks/useAnalysis'
 import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { useMainConditions } from '../hooks/useMainConditions'
 import type { ConditionSectionResponse, ConditionSignal } from '../api/conditionApi'
-import { snapshotTime, useHomeSectionRefresh } from './useHomeSectionRefresh'
+import { snapshotTime, useHomeSectionRefresh, validPullback } from './useHomeSectionRefresh'
 import { memberTierOf } from '../lib/memberTier'
 import { formatWon, getSubscriptionPlan, subscribePath } from '../lib/subscriptionPlans'
 import { guides } from '../discovery/site'
@@ -19,7 +19,7 @@ import './HomePage.css'
 
 type Section = {
   id: string
-  icon: 'target' | 'swing' | 'leader' | 'theme' | 'alert' | 'close'
+  icon: 'target' | 'swing' | 'pullback' | 'leader' | 'theme' | 'alert' | 'close'
   title: string
   mode?: string
   query?: string
@@ -47,6 +47,14 @@ const sections: Section[] = [
     mode: 'REVERSAL_EDGE',
     query: '스윙 눌림목과 반전 후보 분석',
     columns: ['종목명', '포착가', '목표가', '손절가'],
+    rows: [],
+  },
+  {
+    id: 'pullback',
+    icon: 'pullback',
+    title: '눌림목 반등',
+    mode: 'PULLBACK_REBOUND',
+    columns: ['종목명', '반등 종가', '눌림률', '반등률'],
     rows: [],
   },
   {
@@ -96,7 +104,38 @@ const keywordExamples = [
 ]
 
 function CategoryIcon({ type }: { type: Section['icon'] }) {
+  if (type === 'pullback') return (
+    <span className="category-icon category-icon-pullback" aria-hidden="true">
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3 21 10 8l6 10L25 6m-7 0h7v7" />
+      </svg>
+    </span>
+  )
   return <span className={`category-icon category-icon-${type}`} aria-hidden="true" />
+}
+
+function pullbackPresentation(section?: ConditionSectionResponse) {
+  switch (section?.sourceStatus) {
+    case 'PULLBACK_DAILY':
+      return { state: '일봉 확인', label: 'KIS 완료 일봉', message: '' }
+    case 'PULLBACK_PARTIAL':
+      return { state: '일부 확인', label: 'KIS 일봉 일부 확인', message: section.signals.length
+        ? '조회 범위가 제한되어 확인된 후보만 표시합니다.'
+        : '조회 범위가 제한되어 있습니다. 확인한 후보 중에는 조건을 충족한 종목이 없습니다.' }
+    case 'PULLBACK_EMPTY':
+      return { state: '0건', label: 'KIS 완료 일봉 · 후보 0건', message: '확인한 후보군에서 눌림과 반등 조건을 모두 충족한 종목이 없습니다.' }
+    case 'PULLBACK_WAITING':
+      return { state: '준비 중', label: '완료 일봉 준비 중', message: '후보군의 일봉을 확인하고 있습니다. 잠시 후 다시 확인해 주세요.' }
+    case undefined:
+      return { state: '준비 중', label: '데이터 준비 중', message: '완료 일봉 기준 결과가 준비되면 후보가 표시됩니다.' }
+    default:
+      return { state: '미확인', label: '일봉 미확인', message: '일봉 자료를 확인하지 못했습니다. 잠시 후 다시 불러오세요.' }
+  }
+}
+
+function pullbackRate(signal: ConditionSignal, id: 'technical.1' | 'technical.2') {
+  const check = signal.conditionChecks?.find(item => item.id === id)
+  return check?.status === 'PASS' && check.observedValue ? check.observedValue : '-'
 }
 
 function cardState(section: ConditionSectionResponse | undefined, checked: boolean) {
@@ -127,6 +166,7 @@ function rowsFromCondition(section: ConditionSectionResponse | undefined, fallba
   void fallbackRows
   if (!section) return []
   if (!section.signals?.length) return []
+  const pullback = section.slug === 'pullback'
   const engine = isEngineSection(section)
   const riskPrices = !engine && !preclose && usesRiskPriceColumns(section)
   return section.signals.slice(0, CANDIDATE_LIMIT).map(signal => ({
@@ -136,12 +176,12 @@ function rowsFromCondition(section: ConditionSectionResponse | undefined, fallba
     watch: section.slug === 'closing-bet' && signal.status === '마감 전 관찰 후보',
     ranking: section.slug === 'closing-bet' && signal.status === '마감 전 순위 후보',
     code: signal.stockCode,
-    a: signal.capturePrice || (preclose ? '-' : signal.currentPrice || '-'),
-    b: (riskPrices ? signal.highPrice : signal.currentPrice) || '-',
-    c: engine || preclose ? signal.maxReturnPct || '-'
+    a: signal.capturePrice || (preclose || pullback ? '-' : signal.currentPrice || '-'),
+    b: pullback ? pullbackRate(signal, 'technical.1') : (riskPrices ? signal.highPrice : signal.currentPrice) || '-',
+    c: pullback ? pullbackRate(signal, 'technical.2') : engine || preclose ? signal.maxReturnPct || '-'
       : riskPrices ? signal.stopLoss || '-' : signal.maxReturnPct && signal.maxReturnPct !== '-' ? signal.maxReturnPct : signal.status,
     summary: signal.summary,
-    captureTime: formatKstTime(signal.capturedAt),
+    captureTime: pullback ? '' : formatKstTime(signal.capturedAt),
   }))
 }
 
@@ -330,8 +370,8 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   const { user } = useAuth()
   const { result, loading, error, analyze, clear } = useAnalysis({ serverOnly: true })
   const { data: mainConditions, loading: conditionsLoading, error: conditionsError, refetch } = useMainConditions(30_000)
-  const { cards, refresh } = useHomeSectionRefresh(mainConditions)
   const locked = !hasAccess || mainConditions?.preview === true || !!(mainConditions?.tier && mainConditions.tier !== 'ACTIVE')
+  const { cards, refresh } = useHomeSectionRefresh(mainConditions, !locked && !conditionsLoading && !conditionsError)
   const pending = user?.subscription === 'pending' || mainConditions?.tier === 'PENDING'
   const expired = user?.subscriptionExpired || mainConditions?.tier === 'EXPIRED'
   const plans = expired ? subscribePath(user?.subscriptionPlan ?? 'MONTHLY', true) : '/subscribe'
@@ -500,15 +540,19 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   }, [])
 
   const displayedSections = sections.map(section => {
-    const mainSection =
+    const incoming =
       section.id === 'short-term' ? mainConditions?.sections.shortTerm :
       section.id === 'swing' ? mainConditions?.sections.swing :
+      section.id === 'pullback' ? mainConditions?.sections.pullback :
       section.id === 'leaders' ? mainConditions?.sections.leaders :
       section.id === 'themes' ? mainConditions?.sections.themes :
       section.id === 'closing-bet' ? mainConditions?.sections.closingBet :
       section.id === 'alerts' ? mainConditions?.sections.alerts :
       undefined
 
+    const mainSection = section.id === 'pullback' && incoming && !validPullback(incoming)
+      ? { ...incoming, asOf: null, sourceStatus: 'DATA_UNAVAILABLE', signals: [] }
+      : incoming
     const card = cards[section.id]?.feed === mainConditions ? cards[section.id] : undefined
     const manual = card?.data
     const mainTime = snapshotTime(mainSection?.asOf)
@@ -535,12 +579,13 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       && (pendingClosing || retainedClosing || sameScanReplay || !mainSection
         || (Number.isFinite(manualTime) && (!Number.isFinite(mainTime) || manualTime >= mainTime)))
     const apiSection = usesManual ? manual : mainSection
+    const pullback = section.id === 'pullback' ? pullbackPresentation(apiSection) : undefined
     const sourceStatus = apiSection?.sourceStatus
     const preclose = section.id === 'closing-bet' && sourceStatus ? PRECLOSE_PRESENTATION.get(sourceStatus) : undefined
     const precloseReplay = section.id === 'closing-bet' && sourceStatus === PRECLOSE_REPLAY_STATUS
     const precloseRetained = section.id === 'closing-bet' && sourceStatus === PRECLOSE_RETAINED_STATUS
     const closingArchive = section.id === 'closing-bet' && (sourceStatus === 'PRECOMPUTED' || sourceStatus === 'STALE_CACHE')
-    const latestAnalysis = preclose ? null : latestAnalysisPresentation(apiSection)
+    const latestAnalysis = preclose || pullback ? null : latestAnalysisPresentation(apiSection)
     const rows = rowsFromCondition(apiSection, section.rows, !!preclose)
     const hasWatch = rows.some(row => row.watch)
     const hasRanking = rows.some(row => row.ranking)
@@ -549,7 +594,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       : referenceOnly && !precloseReplay && !precloseRetained
       ? `마감 전 ${hasWatch && hasRanking ? '관찰·순위' : hasWatch ? '관찰' : '순위'} 후보`
       : preclose?.label
-    const latestAnalysisMessage = preclose?.message ?? (isEngineSection(apiSection) && rows.length === 0
+    const latestAnalysisMessage = pullback?.message ?? preclose?.message ?? (isEngineSection(apiSection) && rows.length === 0
       ? engineEmptyMessage(section.id) : latestAnalysis?.message)
     const observedChange = (section.id === 'short-term' && sourceStatus === 'REALTIME_SCAN')
       || (section.id === 'leaders' && sourceStatus === 'LEADER_SCAN')
@@ -560,7 +605,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
     }
 
     const failed = !!card?.failed || (!!manual && !usesManual && Number.isFinite(manualTime) && manualTime < mainTime)
-    const state = cardState(apiSection, !!latestAnalysis)
+    const state = pullback?.state ?? cardState(apiSection, !!latestAnalysis)
     const oldScan = (state === '이전 결과' || !!conditionsError || failed)
       && (sourceStatus === 'REALTIME_SCAN' || sourceStatus === 'LEADER_SCAN' || sourceStatus === 'ENGINE_LIVE_SCAN')
     return {
@@ -572,13 +617,13 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       precloseReplay,
       columns,
       rows,
-      sourceStatus: rows.length === 0 && latestAnalysis
+      sourceStatus: pullback ? pullback.label : rows.length === 0 && latestAnalysis
         ? latestAnalysis.label : precloseLabel ?? (closingArchive ? '종가매매 저장 결과'
           : oldScan ? '이전 포착 결과' : sectionSourceStatus(apiSection)),
       asOf: apiSection?.asOf ?? undefined,
       asOfLabel: rows.length === 0 && latestAnalysis ? '' : formatConditionAsOf(apiSection?.asOf ?? undefined),
       latestAnalysisMessage: [latestAnalysisMessage, hasWatch && PRECLOSE_WATCH_MESSAGE, hasRanking && PRECLOSE_RANKING_MESSAGE].filter(Boolean).join(' '),
-      warning: precloseReplay ? '' : sectionWarning(apiSection),
+      warning: precloseReplay || pullback ? '' : sectionWarning(apiSection),
     }
   })
 
@@ -652,7 +697,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
         {displayedSections.filter(section => section.id !== 'alerts').map(section => (
           <Link key={section.id} className={`agent-card-${section.icon}`} to={`/#${section.id}`}>
             <span>{section.title}</span>
-            <small data-current={!conditionsError && section.state === '오늘 관측'}>
+            <small data-current={!conditionsError && (section.state === '오늘 관측' || section.state === '일봉 확인')}>
               {section.pending ? '조회 중' : conditionsError ? mainConditions ? '이전 결과' : '미확인' : section.state}
             </small>
           </Link>
@@ -712,6 +757,19 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
             </button>
           </div>
 
+          {section.id === 'pullback' && (
+            <details className="pullback-rules">
+              <summary>
+                <span>급등 <b>8% 이상</b></span>
+                <span>눌림 <b>3~10%</b></span>
+                <span>반등 <b>1% 이상</b></span>
+              </summary>
+              <p>전 거래일을 기준일로 삼아 후보군의 KIS 완료 일봉만 확인합니다. 새로고침은 AI 분석 횟수에 포함되지 않습니다.</p>
+              <p>기준일 2~20거래일 전 하루 8% 이상 오른 날 중 가장 높은 종가에서 직전 거래일 종가까지 3~10% 하락한 뒤, 기준일 종가가 직전 종가보다 1% 이상 오른 종목입니다.</p>
+              <p>직전 20거래일 평균 거래대금이 50억 원 이상인 종목 중 기준일 거래대금 순으로 최대 3개를 표시합니다.</p>
+            </details>
+          )}
+
           {section.failed && (
             <div className="condition-warning-strip" role="alert">
               {section.rows.length ? '새 결과를 확인하지 못해 기존 결과를 유지합니다.' : '최신 결과를 확인하지 못했습니다. 다시 불러오세요.'}
@@ -739,7 +797,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
               {section.columns.map(column => <span key={column}>{column}</span>)}
             </div>
             {section.rows.map((row, index) => {
-              const observation = section.precloseReplay || row.watch || row.ranking
+              const observation = section.id === 'pullback' || section.precloseReplay || row.watch || row.ranking
               const badge = row.ranking ? '순위 후보' : row.watch ? '관찰 후보' : row.relaxed ? '완화 기준' : ''
               return (
               <Fragment key={`${section.id}-${row.code || index}`}>

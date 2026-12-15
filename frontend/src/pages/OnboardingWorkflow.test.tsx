@@ -72,6 +72,7 @@ describe('public entry through authenticated subscription workflow', () => {
       <Route path="/subscribe" element={<SubscribePage />} />
     </Routes></MemoryRouter></AuthProvider>)
     fireEvent.click(await screen.findByRole('link', { name: '6개월 구독 선택' }))
+    expect(await screen.findByText(/스윙·눌림목 반등·주도주/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('link', { name: mode === 'login' ? /이미 계정이/ : /무료 회원가입/ }))
     if (mode !== 'login') {
       fireEvent.change(screen.getByLabelText('이름 / 닉네임'), { target: { value: '샘플회원' } })

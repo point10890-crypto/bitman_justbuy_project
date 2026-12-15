@@ -5,8 +5,10 @@ export const brand = 'BitMan 오늘 뭐사?'
 export const landing = {
   path: '/landing',
   title: 'BitMan 오늘 뭐사? | 국내 주식 AI 조건검색과 종목 분석',
-  description: 'BitMan 오늘 뭐사?는 국내 주식 조건검색 웹앱입니다. 단타·스윙·주도주·테마주·종가매매 후보를 찾고 시세, 수급, 공시와 AI 요약으로 포착 근거를 확인하세요.',
+  description: 'BitMan 오늘 뭐사?는 국내 주식 조건검색 웹앱입니다. 단타·스윙·눌림목 반등·주도주·테마주·종가매매 후보를 찾고 시세, 수급, 공시와 AI 요약으로 포착 근거를 확인하세요.',
 }
+
+export const guidesUpdated = '2026-12-15'
 
 export const guides = {
   search: {
@@ -16,8 +18,8 @@ export const guides = {
   },
   modes: {
     path: '/guides/screening-modes',
-    title: '단타와 스윙, 주도주와 테마주는 어떻게 다를까요?',
-    description: 'BitMan의 다섯 가지 조건검색 화면에서 종목을 모으는 기준을 비교합니다. 종가매매 TOP3에 표시되는 관찰 후보와 포착 시각도 함께 확인하세요.',
+    title: '단타·스윙·눌림목 반등 등 여섯 가지 조건검색은 어떻게 다를까요?',
+    description: '단타, 스윙, 눌림목 반등, 주도주, 테마주, 종가매매의 기준을 비교합니다. 급등 후 조정 폭과 반등률, 종가매매 TOP3의 관찰 후보를 확인하세요.',
   },
   evidence: {
     path: '/guides/stock-evidence',

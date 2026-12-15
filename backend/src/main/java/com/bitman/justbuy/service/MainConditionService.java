@@ -13,6 +13,8 @@ import com.bitman.justbuy.dto.condition.MainConditionResponse;
 import com.bitman.justbuy.dto.condition.TrackRecordSummary;
 import com.bitman.justbuy.util.StockUniverseFilters;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -36,6 +38,7 @@ import java.util.regex.Pattern;
 @Service
 public class MainConditionService {
 
+    private static final Logger log = LoggerFactory.getLogger(MainConditionService.class);
     private static final DateTimeFormatter KST_FORMATTER = DateTimeFormatter.ISO_OFFSET_DATE_TIME
         .withZone(ZoneId.of("Asia/Seoul"));
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
@@ -53,6 +56,12 @@ public class MainConditionService {
     private ConditionRunService conditionRunService;
     private ConditionEngineSectionService engineSections;
     private JonggaPrecloseScanner jonggaPreclose;
+    private PullbackReboundScanner pullbackScanner;
+
+    @Autowired(required = false)
+    void configurePullbackScanner(PullbackReboundScanner scanner) {
+        this.pullbackScanner = scanner;
+    }
 
     @Autowired(required = false)
     void configureConditionRuns(ConditionRunService conditionRunService) {
@@ -120,10 +129,12 @@ public class MainConditionService {
         String asOf = nowKst();
         ConditionSectionResponse shortTerm = getSection(ConditionSection.SHORT_TERM);
         ConditionSectionResponse swing = getSection(ConditionSection.SWING);
+        ConditionSectionResponse pullback = getSection(ConditionSection.PULLBACK);
         ConditionSectionResponse leaders = getSection(ConditionSection.LEADERS);
         ConditionSectionResponse themes = getSection(ConditionSection.THEMES);
         ConditionSectionResponse closingBet = getSection(ConditionSection.CLOSING_BET);
 
+        // Completed daily bars have a session date, not an intraday alert timestamp.
         List<ConditionSignalDto> allSignals = new ArrayList<>();
         allSignals.addAll(shortTerm.signals());
         allSignals.addAll(swing.signals());
@@ -134,7 +145,7 @@ public class MainConditionService {
 
         return MainConditionResponse.full(
             asOf,
-            new MainConditionResponse.Sections(shortTerm, swing, leaders, themes, closingBet, alerts),
+            new MainConditionResponse.Sections(shortTerm, swing, pullback, leaders, themes, closingBet, alerts),
             trackRecordService != null ? trackRecordService.getMeasuredSummary() : new TrackRecordSummary(0, "-", "-"),
             NOTICE
         );
@@ -156,6 +167,7 @@ public class MainConditionService {
         MainConditionResponse.Sections masked = new MainConditionResponse.Sections(
             maskSection(s.shortTerm()),
             maskSection(s.swing()),
+            maskSection(s.pullback()),
             maskSection(s.leaders()),
             maskSection(s.themes()),
             maskSection(s.closingBet()),
@@ -191,6 +203,13 @@ public class MainConditionService {
     }
 
     private static ConditionSignalDto maskSignal(ConditionSignalDto signal) {
+        if (ConditionSection.PULLBACK.legacyMode().equals(signal.mode())) {
+            // The daily explanation and risk text can contain identifiable prices and stock names.
+            return new ConditionSignalDto(signal.section(), signal.mode(), signal.rank(), maskName(signal.stockName()),
+                "", "-", "-", "-", "-", "-", signal.status(), signal.ruleScore(), 0, signal.finalScore(),
+                "구독 후 상세 분석을 확인할 수 있습니다.", List.of("구독 후 공개"), List.of("구독 후 공개"),
+                "구독 후 공개", signal.capturedAt(), List.of());
+        }
         return new ConditionSignalDto(
             signal.section(),
             signal.mode(),
@@ -236,13 +255,15 @@ public class MainConditionService {
     public ConditionCaptureTimesResponse getCaptureTimes() {
         ConditionSectionResponse shortTerm = getSection(ConditionSection.SHORT_TERM);
         ConditionSectionResponse swing = getSection(ConditionSection.SWING);
+        ConditionSectionResponse pullback = getSection(ConditionSection.PULLBACK);
         ConditionSectionResponse leaders = getSection(ConditionSection.LEADERS);
         ConditionSectionResponse themes = getSection(ConditionSection.THEMES);
         ConditionSectionResponse closingBet = getSection(ConditionSection.CLOSING_BET);
         return captureTimesResponse(
             "/api/conditions/capture-times",
+            nowKst(),
             alertSourceStatus(shortTerm, swing, leaders, themes, closingBet),
-            List.of(shortTerm, swing, leaders, themes, closingBet)
+            List.of(shortTerm, swing, pullback, leaders, themes, closingBet)
         );
     }
 
@@ -251,6 +272,7 @@ public class MainConditionService {
         ConditionSectionResponse response = getSection(section);
         return captureTimesResponse(
             "/api/conditions/" + section.slug() + "/capture-times",
+            section == ConditionSection.PULLBACK ? response.asOf() : nowKst(),
             response.sourceStatus(),
             List.of(response)
         );
@@ -265,6 +287,8 @@ public class MainConditionService {
     @Autowired(required=false) public void configureCaptures(ConditionCaptureStore captures) { this.captures=captures; }
 
     public ConditionSectionResponse getSection(ConditionSection section) {
+        // Read the already verified daily snapshot without a live liquidity lookup or intraday tracking.
+        if (section == ConditionSection.PULLBACK) return pullbackSection();
         ConditionSectionResponse raw = rawSection(section);
         if (section == ConditionSection.CLOSING_BET && JonggaPrecloseScanner.isPrecloseStatus(raw.sourceStatus())) {
             return raw; // Preserve the frozen selection and observations used in the cutoff decision.
@@ -280,6 +304,18 @@ public class MainConditionService {
         if (verifiedRealtime) return raw;
         return new ConditionSectionResponse(raw.key(), raw.slug(), raw.title(), raw.mode(), raw.endpoint(),
             raw.asOf(), signals.isEmpty() ? "LIQUIDITY_UNCONFIRMED" : raw.sourceStatus(), signals, raw.latestAnalysis());
+    }
+
+    private ConditionSectionResponse pullbackSection() {
+        if (pullbackScanner != null) {
+            try {
+                var result = pullbackScanner.latest();
+                if (result != null && result.signals() != null) return result;
+            } catch (RuntimeException ex) {
+                log.warn("Pullback snapshot unavailable ({})", ex.getClass().getSimpleName());
+            }
+        }
+        return ConditionSection.PULLBACK.unavailable();
     }
 
     private static boolean isVerifiedShortTermPublication(ConditionSection section, ConditionSectionResponse response) {
@@ -460,14 +496,17 @@ public class MainConditionService {
     }
 
     private ConditionCaptureTimesResponse captureTimesResponse(String endpoint,
+                                                              String asOf,
                                                               String sourceStatus,
                                                               List<ConditionSectionResponse> sections) {
         List<ConditionCaptureTimeDto> captures = new ArrayList<>();
         for (ConditionSectionResponse section : sections) {
             if (section == null || section.signals() == null || JonggaPrecloseScanner.REPLAY.equals(section.sourceStatus())) continue;
+            boolean daily = ConditionSection.PULLBACK.responseKey().equals(section.key());
             for (ConditionSignalDto signal : section.signals()) {
                 if (isClosingReference(signal)) continue;
-                String capturedAt = normalizeDisplay(signal.capturedAt(), section.asOf());
+                String capturedAt = daily ? signal.capturedAt() : normalizeDisplay(signal.capturedAt(), section.asOf());
+                if (daily && (capturedAt == null || capturedAt.isBlank())) continue;
                 captures.add(new ConditionCaptureTimeDto(
                     section.key(),
                     section.slug(),
@@ -477,14 +516,14 @@ public class MainConditionService {
                     signal.stockName(),
                     signal.stockCode(),
                     capturedAt,
-                    formatCapturedTime(capturedAt),
+                    daily ? "" : formatCapturedTime(capturedAt),
                     section.sourceStatus()
                 ));
             }
         }
 
         return new ConditionCaptureTimesResponse(
-            nowKst(),
+            asOf,
             endpoint,
             sourceStatus,
             captures.size(),

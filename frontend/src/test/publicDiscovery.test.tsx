@@ -28,6 +28,24 @@ describe('public search documents', () => {
     }
   })
 
+  it('publishes the six screens and links pullback instructions to the completed-day criteria', () => {
+    const expected = ['단타', '스윙', '눌림목 반등', '주도주', '테마주', '종가매매']
+    const intro = parse('landing.html')
+    const modes = parse('guides/screening-modes.html')
+    expect([...intro.querySelectorAll('#features h3')].map(el => el.textContent)).toEqual(expected)
+    expect([...modes.querySelectorAll('tbody th')].map(el => el.textContent)).toEqual(expected)
+    expect(files.get('llms.txt')).toContain('눌림목 반등')
+    const criteria = modes.getElementById('pullback')?.textContent
+    for (const rule of ['전 거래일까지의 수정 일봉', '2~20거래일', '8% 이상', '3~10%', '1% 이상',
+      '20거래일 평균 거래대금이 50억 원 이상', '기준일 거래대금이 큰 순서로 최대 3개']) {
+      expect(criteria).toContain(rule)
+    }
+    for (const guide of [guides.search, guides.evidence]) {
+      const article = parse(guide.path.slice(1) + '.html')
+      expect(article.querySelector('article a[href="' + guides.modes.path + '#pullback"]')).not.toBeNull()
+    }
+  })
+
   it('keeps editorial text inside the JSON-LD block when it contains markup', () => {
     const description = '문장 안의 </script> 태그'
     const head = renderToStaticMarkup(<PageHead page={{ ...landing, description }} />)

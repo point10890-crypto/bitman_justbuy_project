@@ -22,9 +22,16 @@ public record MainConditionResponse(
     public record Sections(
         ConditionSectionResponse shortTerm,
         ConditionSectionResponse swing,
+        ConditionSectionResponse pullback,
         ConditionSectionResponse leaders,
         ConditionSectionResponse themes,
         ConditionSectionResponse closingBet,
         ConditionSectionResponse alerts
-    ) {}
+    ) {
+        public Sections(ConditionSectionResponse shortTerm, ConditionSectionResponse swing,
+                        ConditionSectionResponse leaders, ConditionSectionResponse themes,
+                        ConditionSectionResponse closingBet, ConditionSectionResponse alerts) {
+            this(shortTerm, swing, ConditionSection.PULLBACK.unavailable(), leaders, themes, closingBet, alerts);
+        }
+    }
 }

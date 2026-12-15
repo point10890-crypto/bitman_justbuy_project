@@ -10,6 +10,15 @@ import './MobileApp.css'
 const LAST_ALERT_EVENT_KEY = 'bitman_seen_alert_event_key'
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
 
+const conditionSections = [
+  { id: 'short-term', title: '단타', detail: '장중 빠른 포착', icon: 'target' },
+  { id: 'swing', title: '스윙', detail: '며칠에 걸친 추세와 조정', icon: 'swing' },
+  { id: 'pullback', title: '눌림목 반등', detail: '급등 후 조정과 반등을 일봉으로 확인', icon: 'pullback' },
+  { id: 'leaders', title: '주도주', detail: '시장 중심 종목', icon: 'chart' },
+  { id: 'themes', title: '테마주', detail: '공시 · 뉴스 테마', icon: 'chart' },
+  { id: 'closing-bet', title: '종가매매', detail: '장 마감 후보 조건검색', icon: 'chart' },
+]
+
 function formatToday() {
   return new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul',
@@ -89,7 +98,8 @@ export default function AppLayout() {
       document.getElementById(section)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }, 80)
     return () => window.clearTimeout(timer)
-  }, [location.pathname, location.hash])
+    // A second shortcut click keeps the same hash but still needs to return to the card.
+  }, [location.pathname, location.hash, location.key])
 
   useEffect(() => {
     if (isAdminPage) return
@@ -245,26 +255,12 @@ export default function AppLayout() {
                         <strong>메인</strong>
                         <span>오늘의 조건검색 홈</span>
                       </button>
-                      <button type="button" role="menuitem" onClick={() => goHomeSection('short-term')}>
-                        <strong>단타</strong>
-                        <span>장중 빠른 포착</span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => goHomeSection('swing')}>
-                        <strong>스윙</strong>
-                        <span>며칠 보유 관점</span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => goHomeSection('leaders')}>
-                        <strong>주도주</strong>
-                        <span>시장 중심 종목</span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => goHomeSection('themes')}>
-                        <strong>테마주</strong>
-                        <span>공시 · 뉴스 테마</span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => goHomeSection('closing-bet')}>
-                        <strong>종가매매</strong>
-                        <span>장마감 후보 조건검색</span>
-                      </button>
+                      {conditionSections.map(({ id, title, detail }) => (
+                        <button key={id} type="button" role="menuitem" onClick={() => goHomeSection(id)}>
+                          <strong>{title}</strong>
+                          <span>{detail}</span>
+                        </button>
+                      ))}
                       <button type="button" role="menuitem" onClick={() => goHomeSection('alerts')}>
                         <strong>종목 알림이</strong>
                         <span>관심 종목 알림</span>
@@ -273,7 +269,7 @@ export default function AppLayout() {
                       <span className="header-menu-label header-menu-label-account">빠른 실행</span>
                       <button type="button" role="menuitem" onClick={() => goHomeAction('usage')}>
                         <strong>앱 이용방법</strong>
-                        <span>사용법 안내 엔드포인트</span>
+                        <span>조건검색 예시와 결과 읽는 법</span>
                       </button>
                       <button type="button" role="menuitem" onClick={() => goHomeAction('theme')}>
                         <strong>테마분석</strong>
@@ -374,26 +370,18 @@ export default function AppLayout() {
             <span className="nav-line-icon home-icon" />
             <span>홈</span>
           </button>
-          <button className={isSectionActive('short-term') ? 'active' : ''} aria-current={isSectionActive('short-term') ? 'page' : undefined} type="button" onClick={() => goHomeSection('short-term')}>
-            <span className="nav-line-icon target-icon" />
-            <span>단타</span>
-          </button>
-          <button className={isSectionActive('swing') ? 'active' : ''} aria-current={isSectionActive('swing') ? 'page' : undefined} type="button" onClick={() => goHomeSection('swing')}>
-            <span className="nav-line-icon swing-icon" />
-            <span>스윙</span>
-          </button>
-          <button className={isSectionActive('leaders') ? 'active' : ''} aria-current={isSectionActive('leaders') ? 'page' : undefined} type="button" onClick={() => goHomeSection('leaders')}>
-            <span className="nav-line-icon chart-icon" />
-            <span>주도주</span>
-          </button>
-          <button className={isSectionActive('themes') ? 'active' : ''} aria-current={isSectionActive('themes') ? 'page' : undefined} type="button" onClick={() => goHomeSection('themes')}>
-            <span className="nav-line-icon chart-icon" />
-            <span>테마</span>
-          </button>
-          <button className={isSectionActive('closing-bet') ? 'active' : ''} aria-current={isSectionActive('closing-bet') ? 'page' : undefined} type="button" onClick={() => goHomeSection('closing-bet')}>
-            <span className="nav-line-icon chart-icon" />
-            <span>종가</span>
-          </button>
+          {conditionSections.map(({ id, title, icon }) => (
+            <button
+              key={id}
+              className={isSectionActive(id) ? 'active' : ''}
+              aria-current={isSectionActive(id) ? 'page' : undefined}
+              type="button"
+              onClick={() => goHomeSection(id)}
+            >
+              <span className={`nav-line-icon ${icon}-icon`} aria-hidden="true" />
+              <span>{title}</span>
+            </button>
+          ))}
           <button
             className={`${isSectionActive('alerts') ? 'active' : ''}${hasNewAlert ? ' has-new-alert' : ''}`}
             aria-current={isSectionActive('alerts') ? 'page' : undefined}

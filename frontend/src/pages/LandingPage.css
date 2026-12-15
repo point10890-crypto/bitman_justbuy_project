@@ -60,6 +60,7 @@
 .agent-landing a.bm-search-example { display: inline-block; margin-top: 22px; font-size: 14px; line-height: 1.8; color: #efd474; text-decoration: underline; text-underline-offset: 4px; }
 .agent-landing .bm-search-example span { color: #dfe4ea; margin-right: 6px; }
 .agent-landing .bm-guides, .agent-landing .bm-questions { scroll-margin-top: 76px; }
+.agent-landing #features .bm-section-head p,
 .agent-landing .bm-guides .bm-section-head p { color: #b4bfcc; margin-top: 10px; font-weight: 500; }
 .bm-guides nav, .bm-questions details:first-of-type { border-top: 1px solid #363c44; }
 .bm-guides a, .bm-questions summary { font-size: clamp(16px, 2vw, 21px); font-weight: 650; padding: 21px 2px; line-height: 1.55; cursor: pointer; }

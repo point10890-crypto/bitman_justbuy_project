@@ -176,7 +176,7 @@
   color: #e4d6ad;
   font-size: 11px;
 }
-.agent-home .agent-mode-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 10px 0 18px; }
+.agent-home .agent-mode-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin: 10px 0 18px; }
 .agent-home .agent-mode-nav a {
   display: flex;
   align-items: center;
@@ -219,6 +219,61 @@
 .agent-home .search-rank-card::before { content: ''; position: absolute; top: 0; left: 22px; width: 38px; height: 3px; border-radius: 0 0 3px 3px; background: var(--mode-accent); }
 .agent-home .search-rank-card + .search-rank-card { margin-top: 0; }
 .agent-home .agent-card-swing { --mode-accent: #8dbbad; --mode-tint: #21312e; }
+.agent-home .agent-card-pullback { --mode-accent: #79dbbb; --mode-tint: #193331; }
+.agent-home .category-icon-pullback { display: grid; place-items: center; color: var(--mode-accent); }
+.agent-home .category-icon-pullback::before,
+.agent-home .category-icon-pullback::after { display: none; }
+.agent-home .pullback-rules {
+  margin: 0 0 14px;
+  padding: 0 12px;
+  color: #c1d7d1;
+  background: #142725;
+  border: 1px solid #2a4641;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+.agent-home .pullback-rules summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+.agent-home .pullback-rules summary::-webkit-details-marker { display: none; }
+.agent-home .pullback-rules summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: -3px 3px 0 0;
+  border: solid var(--mode-accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.agent-home .pullback-rules[open] summary::after { transform: rotate(225deg); margin-top: 4px; }
+.agent-home .pullback-rules b { color: var(--mode-accent); white-space: nowrap; }
+.agent-home .pullback-rules p { margin: 0 0 9px; }
+.agent-home .pullback-rules summary:focus-visible { outline: 2px solid var(--agent-gold); }
+@media (min-width: 601px) {
+  .agent-home .agent-card-pullback :is(.rank-table-head, .rank-table-row) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) repeat(2, minmax(0, .7fr)) !important;
+  }
+}
+.agent-home .agent-card-pullback .rank-table-row > span[data-mobile-label="눌림률"] { color: #9fbcf1; }
+.agent-home .agent-card-pullback .profit-text { color: var(--agent-mint); }
+@media (max-width: 1040px) {
+  .agent-home .agent-mode-nav a { flex-direction: column; gap: 3px; }
+}
+@media (max-width: 760px) {
+  .agent-home .agent-mode-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .agent-home .pullback-rules summary { padding: 7px 0; }
+  .agent-home .pullback-rules b { display: block; }
+}
 .agent-home .agent-card-leader { --mode-accent: #8faed8; --mode-tint: #202c3e; }
 .agent-home .agent-card-theme { --mode-accent: #d4aa88; --mode-tint: #33291f; }
 .agent-home .agent-card-close { --mode-accent: #b6bea0; --mode-tint: #2b3026; }
