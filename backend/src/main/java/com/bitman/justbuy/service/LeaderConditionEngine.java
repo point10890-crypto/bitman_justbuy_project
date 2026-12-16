@@ -60,6 +60,9 @@ public class LeaderConditionEngine {
     private final DeepSeekConditionVerifier verifier;
     private KiwoomConditionEnricher kiwoomEnricher;
     private ConditionLiquidityService liquidity;
+    private ConditionCaptureStore captures;
+    @Autowired(required = false)
+    public void configureCaptures(ConditionCaptureStore captures) { this.captures = captures; }
     @Autowired
     public void configureLiquidity(ConditionLiquidityService liquidity) { this.liquidity = liquidity; }
     @Autowired(required=false)
@@ -135,41 +138,75 @@ public class LeaderConditionEngine {
             return waiting(now);
         }
 
-        List<KisApiService.ConditionCandidate> candidates =
-            kisApiService.fetchDoubleNetBuyCandidates(CANDIDATE_LIMIT, FLOW_DAYS);
+        var batch = kisApiService.fetchDoubleNetBuySnapshot(CANDIDATE_LIMIT, FLOW_DAYS);
+        if (batch == null) batch = KisApiService.SourceBatch.unavailable();
         ZonedDateTime checked = clock.instant().atZone(KST);
         if (!sameSession(now, checked)) return waiting(checked);
-        List<ConditionSignalDto> signals = buildSignals(candidates, checked);
+        Selection selection = selectSignals(batch.rows(), checked);
+        List<ConditionSignalDto> signals = selection.signals();
+        // Partial coverage can still produce a measured signal, but cannot prove a no-match.
+        if (!batch.complete() || !selection.complete()) {
+            signals = signals.stream().map(ConditionSignalDto::withLimitedCoverage).toList();
+        }
+        boolean confirmedEmpty = signals.isEmpty() && batch.complete() && selection.complete();
         ZonedDateTime published = clock.instant().atZone(KST);
         if (!sameSession(now, published) || published.isBefore(checked)) return waiting(published);
+        rememberPublished(signals);
         latest = new LeaderSnapshot(
             nowKst(checked),
             checked.toInstant(),
-            signals.isEmpty() ? "LEADER_EMPTY" : "LEADER_SCAN",
+            !signals.isEmpty() ? "LEADER_SCAN" : confirmedEmpty ? "REALTIME_EMPTY" : "LEADER_UNAVAILABLE",
             true,
             signals
         );
-        log.info("[LeaderEngine] scan completed: candidates={}, picks={}, aiVerify={}",
-            candidates.size(), signals.size(), verifier != null && verifier.isAvailable());
+        if (captures != null) captures.record("realtime_snapshot", "FLOW_LEADER", "pool", published.toInstant(), Map.of(
+            "scanInputAt", checked.toInstant().toString(), "sourceStatus", latest.sourceStatus(),
+            "asOf", latest.asOf(), "sourcesComplete", batch.complete(), "selectionComplete", selection.complete(),
+            "signals", signals.stream().map(signal -> Map.of(
+                "stockCode", signal.stockCode(), "stockName", signal.stockName(), "capturedAt", signal.capturedAt(),
+                "capturePrice", signal.capturePrice(), "currentPrice", signal.currentPrice())).toList()));
+        log.info("[LeaderEngine] scan completed: candidates={}, picks={}, aiVerify={}, status={}",
+            batch.rows().size(), signals.size(), verifier != null && verifier.isAvailable(),
+            latest.sourceStatus());
         return latest;
     }
 
     List<ConditionSignalDto> buildSignals(List<KisApiService.ConditionCandidate> rawCandidates, ZonedDateTime now) {
+        var signals = selectSignals(rawCandidates, now).signals();
+        rememberPublished(signals);
+        return signals;
+    }
+
+    private void rememberPublished(List<ConditionSignalDto> signals) {
+        for (var signal : signals) {
+            firstSeenByCode.putIfAbsent(signal.stockCode(), new Capture(signal.capturedAt(), signal.capturePrice()));
+        }
+    }
+
+    private record Selection(List<ConditionSignalDto> signals, boolean complete) {}
+
+    private Selection selectSignals(List<KisApiService.ConditionCandidate> rawCandidates, ZonedDateTime now) {
         resetDailySeen(now.toLocalDate());
-        if (rawCandidates == null || rawCandidates.isEmpty()) return List.of();
+        if (rawCandidates == null || rawCandidates.isEmpty()) return new Selection(List.of(), rawCandidates != null);
+        boolean complete = true;
 
         List<Scored> scored = new ArrayList<>();
         Map<String, Integer> liquidityBonuses = new LinkedHashMap<>();
         long liquidityDeadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
         int rank = 1;
         for (KisApiService.ConditionCandidate candidate : rawCandidates) {
-            if (candidate.code() == null || !candidate.code().matches("\\d{6}")) continue;
-            if (candidate.name() == null || candidate.name().isBlank()) continue;
+            if (candidate == null || candidate.code() == null || !candidate.code().matches("[0-9]{6}")
+                    || candidate.name() == null || candidate.name().isBlank() || parsePrice(candidate.currentPrice()) <= 0) {
+                complete = false;
+                continue;
+            }
             if (StockUniverseFilters.isExchangeTradedProductName(candidate.name())) continue;
-            if (parsePrice(candidate.currentPrice()) <= 0) continue;
             if (liquidity != null) {
                 var decision = liquidity.evaluate("FLOW_LEADER", candidate.code(), liquidityDeadline);
-                if (!decision.eligible()) continue;
+                if (!decision.eligible()) {
+                    if (decision.observedAt() == null || decision.reason().contains("미확인")) complete = false;
+                    continue;
+                }
                 liquidityBonuses.put(candidate.code(), decision.bonus());
             }
 
@@ -185,7 +222,7 @@ public class LeaderConditionEngine {
             rank++;
         }
 
-        if (scored.isEmpty()) return List.of();
+        if (scored.isEmpty()) return new Selection(List.of(), complete);
 
         scored.sort(Comparator.comparingInt((Scored s) -> s.breakdown.finalScore()
             + liquidityBonuses.getOrDefault(s.candidate.code(), 0)).reversed());
@@ -208,12 +245,13 @@ public class LeaderConditionEngine {
         for (Scored s : verifyPool) {
             EvidenceVerdict verdict = verdicts.get(s.candidate.code());
             if (verdict != null && verdict.rejected()) continue;
-            Capture capture = firstSeenByCode.computeIfAbsent(s.candidate.code(),
-                ignored -> new Capture(nowKst(now), formatPrice(s.candidate.currentPrice())));
+            Capture capture = firstSeenByCode.getOrDefault(s.candidate.code(),
+                new Capture(nowKst(now), formatPrice(s.candidate.currentPrice())));
             signals.add(independent.attach(toSignal(s, verdict, signalRank++, capture)));
             if (signals.size() >= SIGNAL_LIMIT) break;
         }
-        return liquidity == null ? signals : liquidity.filterSignals("FLOW_LEADER", signals, SIGNAL_LIMIT);
+        var filtered = liquidity == null ? signals : liquidity.filterSignals("FLOW_LEADER", signals, SIGNAL_LIMIT);
+        return new Selection(filtered, complete && filtered.size() == signals.size());
     }
 
     private Map<String, EvidenceVerdict> verifyVerdicts(List<Scored> pool, ZonedDateTime now, KiwoomConditionEnricher.Result independent) {
@@ -332,8 +370,8 @@ public class LeaderConditionEngine {
 
     public Optional<LeaderSnapshot> latestFresh() {
         LeaderSnapshot snapshot = latest;
-        if (snapshot.signals().isEmpty()) return Optional.empty();
-        if (!"LEADER_SCAN".equals(snapshot.sourceStatus())) return Optional.empty();
+        String expectedStatus = snapshot.signals().isEmpty() ? "REALTIME_EMPTY" : "LEADER_SCAN";
+        if (!expectedStatus.equals(snapshot.sourceStatus())) return Optional.empty();
         if (!snapshot.tradingSession() || !sameSession(snapshot.scannedAt().atZone(KST), clock.instant().atZone(KST))) {
             return Optional.empty();
         }

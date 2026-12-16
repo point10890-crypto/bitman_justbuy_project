@@ -51,6 +51,26 @@ class MainConditionServiceTest {
     }
 
     @Test
+    void confirmedEmptyScansCannotShowCountsFromPreviousAiRuns() {
+        var leader = mock(LeaderConditionEngine.class);
+        var runs = mock(com.bitman.justbuy.condition.run.ConditionRunService.class);
+        var service = new MainConditionService(conditionSearchPipeline, shortTermRealtimeScanner, null, leader, null, MONDAY);
+        service.configureConditionRuns(runs);
+        var now = MONDAY.instant();
+        when(leader.latestFresh()).thenReturn(Optional.of(new LeaderConditionEngine.LeaderSnapshot(
+            now.toString(), now, "REALTIME_EMPTY", true, List.of())));
+        when(shortTermRealtimeScanner.latestFresh()).thenReturn(Optional.of(new ShortTermRealtimeScanner.ScanSnapshot(
+            now.toString(), now, "REALTIME_EMPTY", true, List.of())));
+        for (var slug : List.of("short-term", "leaders")) {
+            var section = service.getSection(slug);
+            assertThat(section.sourceStatus()).isEqualTo("REALTIME_EMPTY");
+            assertThat(section.signals()).isEmpty();
+            assertThat(section.latestAnalysis()).isNull();
+        }
+        org.mockito.Mockito.verifyNoInteractions(runs);
+    }
+
+    @Test
     void mainAlertsAreDerivedFromActualConditionSignals() {
         when(conditionSearchPipeline.getPrecomputed("BREAKOUT"))
             .thenReturn(response("BREAKOUT", stock("삼성전자", "005930", "78,100", "82,000", "주목")));

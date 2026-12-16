@@ -5,10 +5,12 @@ import com.bitman.justbuy.service.LeaderConditionEngine;
 import com.bitman.justbuy.service.PullbackReboundScanner;
 import com.bitman.justbuy.service.ShortTermRealtimeScanner;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -54,6 +56,17 @@ class JonggaSchedulingConfigTest {
                     release.countDown();
                 }
             });
+    }
+
+    @Test void closingScansWaitTenSecondsForTheLastKisMinuteToSettle() throws NoSuchMethodException {
+        var schedule = JonggaPrecloseScanner.class.getMethod("scheduledScan").getAnnotation(Scheduled.class);
+        String cron = "10 41,46,51,53 14 * * MON-FRI";
+        assertThat(schedule.zone()).isEqualTo("Asia/Seoul");
+        assertThat(schedule.cron()).isEqualTo("${bitman.jongga.preclose.cron:" + cron + "}");
+        var yaml = new YamlPropertiesFactoryBean();
+        yaml.setResources(new ClassPathResource("application.yml"));
+        assertThat(yaml.getObject().getProperty("bitman.jongga.preclose.cron"))
+            .isEqualTo("${BITMAN_JONGGA_PRECLOSE_CRON:" + cron + "}");
     }
 
     @Test void aBusyDefaultQueueCannotDelayTheClosingScan() {

@@ -129,7 +129,7 @@ public class JonggaPrecloseScanner {
         this.snapshots = new JonggaPrecloseSnapshotStore(dataDir.resolve("jongga-preclose"), mapper);
     }
 
-    @Scheduled(cron = "${bitman.jongga.preclose.cron:0 41,46,51,53 14 * * MON-FRI}", zone = "Asia/Seoul",
+    @Scheduled(cron = "${bitman.jongga.preclose.cron:10 41,46,51,53 14 * * MON-FRI}", zone = "Asia/Seoul",
         scheduler = "jonggaPrecloseScheduler")
     public synchronized void scheduledScan() {
         try {

@@ -94,6 +94,7 @@ public class KisApiService {
     private final ReentrantLock tokenRefreshLock = new ReentrantLock();
 
     // 토큰 캐시
+    private Instant nextRejectionRefresh = Instant.EPOCH; // under tokenRefreshLock
     private volatile String accessToken;
     private volatile Instant tokenExpiry = Instant.EPOCH;
     private volatile Instant tokenErrorCooldown = Instant.EPOCH; // 토큰 실패 시 2분 쿨다운
@@ -192,16 +193,11 @@ public class KisApiService {
             String token=getAccessToken(extendedRestTemplate,deadline);
             if (token==null) return readOnlyEmpty("TOKEN_UNAVAILABLE");
             if (KisRestThrottle.remaining(deadline)<=TimeUnit.SECONDS.toNanos(2)) return readOnlyEmpty("BUDGET_EXCEEDED");
-            var headers=new HttpHeaders(); headers.setBearerAuth(token);
-            headers.set("appkey",kisProperties.appKey()); headers.set("appsecret",kisProperties.appSecret());
-            headers.set("tr_id",trId); headers.set("custtype","P");
             var uri=org.springframework.web.util.UriComponentsBuilder.fromUriString(KIS_BASE+path);
             params.forEach(uri::queryParam);
-            var response=exchange(extendedRestTemplate,uri.build().encode().toUriString(),HttpMethod.GET,new HttpEntity<>(headers),deadline);
+            JsonNode body = marketRead(uri.build().encode().toUriString(), trId, deadline, extendedRestTemplate, token, 524_288);
             KisRestThrottle.check(deadline);
-            if (!response.getStatusCode().is2xxSuccessful() || response.getBody()==null || response.getBody().length()>524_288)
-                return readOnlyEmpty("PROVIDER_ERROR");
-            JsonNode body=objectMapper.readTree(response.getBody());
+            if (body == null) return readOnlyEmpty("PROVIDER_ERROR");
             if (!body.path("rt_cd").isTextual() || !"0".equals(body.path("rt_cd").asText())) {
                 if (path.equals(QPATH+"psearch-result") && "MCA05918".equals(body.path("msg_cd").asText())) {
                     var empty=objectMapper.createObjectNode(); empty.put("rt_cd","0"); empty.putArray("output2");
@@ -381,8 +377,7 @@ public class KisApiService {
 
             ResponseEntity<String> response = exchange(client,
                 url, HttpMethod.POST, new HttpEntity<>(objectMapper.writeValueAsString(body), headers), deadline);
-            KisRestThrottle.check(deadline);
-
+            // An issued token remains valid for other callers even if this scan ran out of time.
             JsonNode root = objectMapper.readTree(response.getBody());
             String newToken = root.path("access_token").asText(null);
 
@@ -391,17 +386,69 @@ public class KisApiService {
                 return null;
             }
 
-            // 토큰 유효기간: 약 24시간, 안전하게 23시간으로 설정
-            // ★ 갱신 순서: expiry 먼저 → token 마지막 (volatile happens-before로 reader 가
-            //    token 만 보고 expired 가 갱신 안 됐다고 잘못 판단하는 일을 방지)
-            tokenExpiry = Instant.now().plus(23, ChronoUnit.HOURS);
+            Instant now = Instant.now();
+            Instant refresh = refreshAt(root, now);
+            if (!refresh.isAfter(now)) {
+                tokenErrorCooldown = now.plusSeconds(65);
+                log.warn("[KIS] Token already expired");
+                return null;
+            }
+            tokenExpiry = refresh;
             accessToken = newToken;
-            log.info("[KIS] 토큰 발급 성공 (만료: {})", tokenExpiry);
+            log.info("[KIS] 토큰 발급 성공 (갱신 예정: {})", tokenExpiry);
             return accessToken;
         } catch (Exception e) {
+            if (Thread.currentThread().isInterrupted() || KisRestThrottle.remaining(deadline) <= 0
+                || e instanceof IllegalStateException) return null;
             log.error("[KIS] 토큰 발급 오류 (2분 쿨다운)");
             tokenErrorCooldown = Instant.now().plus(2, ChronoUnit.MINUTES);
             return null;
+        }
+    }
+
+    // Reissued tokens can retain an earlier expiry. A relative TTL alone can overstate their life.
+    static Instant refreshAt(JsonNode token, Instant now) {
+        long ttl = Math.min(86400L, Math.max(0L, token.path("expires_in").asLong(86400L)));
+        Instant end = now.plusSeconds(ttl);
+        String timestamp = token.path("access_token_token_expired").asText("").trim();
+        if (!timestamp.isEmpty()) {
+            try {
+                Instant absolute = java.time.LocalDateTime.parse(timestamp.replace(' ', 'T')).atZone(KST).toInstant();
+                if (absolute.isBefore(end)) end = absolute;
+            } catch (java.time.format.DateTimeParseException invalid) {
+                log.warn("[KIS] Invalid absolute expiry, limiting cached token lifetime");
+                end = now.plusSeconds(Math.min(ttl, 300L));
+            }
+        }
+        long remaining = Duration.between(now, end).getSeconds();
+        return end.minusSeconds(Math.min(300L, Math.max(0, remaining / 10)));
+    }
+
+    // A late response for the previous token must not invalidate a concurrent refresh.
+    private String replaceRejected(String rejected, RestTemplate client, long deadline) {
+        boolean acquired = false;
+        try {
+            KisRestThrottle.check(deadline);
+            acquired = tokenRefreshLock.tryLock(KisRestThrottle.remaining(deadline), TimeUnit.NANOSECONDS);
+            if (!acquired) return null;
+            if (rejected.equals(accessToken)) {
+                accessToken = null;
+                tokenExpiry = Instant.EPOCH;
+                Instant now = Instant.now();
+                if (now.isBefore(nextRejectionRefresh)) {
+                    tokenErrorCooldown = nextRejectionRefresh;
+                    return null;
+                }
+                String replacement = refreshAccessTokenLocked(client, deadline);
+                if (replacement != null) nextRejectionRefresh = now.plusSeconds(65);
+                return replacement;
+            }
+            return refreshAccessTokenLocked(client, deadline);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (acquired) tokenRefreshLock.unlock();
         }
     }
 
@@ -416,6 +463,7 @@ public class KisApiService {
         headers.set("appkey", kisProperties.appKey());
         headers.set("appsecret", kisProperties.appSecret());
         headers.set("tr_id", trId);
+        headers.set("custtype", "P");
         return headers;
     }
 
@@ -440,60 +488,11 @@ public class KisApiService {
             } catch (Exception ignored) {}
         }
 
-        boolean bounded = deadline != Long.MAX_VALUE;
-        RestTemplate client = bounded ? extendedRestTemplate : restTemplate;
-        long startDeadline = bounded ? deadline - TimeUnit.SECONDS.toNanos(2) : deadline;
-        if (rankingDeadlineReached(startDeadline)) return Map.of();
-        String token = getAccessToken(client, startDeadline);
-        if (token == null) return Map.of();
-
-        String url = KIS_BASE + "/uapi/domestic-stock/v1/quotations/inquire-price"
-            + "?FID_COND_MRKT_DIV_CODE=J"
-            + "&FID_INPUT_ISCD=" + stockCode;
-        HttpHeaders headers = buildHeaders("FHKST01010100", token);
-
-        // KIS 레이트리밋(EGW00201)은 초당 호출 제한 초과 시 일시적 500을 리턴 → 짧은 백오프로 재시도
-        // 최대 3회 시도 (0.3s, 0.6s 백오프)
-        int attempts = bounded ? 1 : MAX_RETRIES;
-        String responseBody = null;
-        for (int attempt = 1; attempt <= attempts; attempt++) {
-            try {
-                ResponseEntity<String> resp = exchange(client,
-                    url, HttpMethod.GET, new HttpEntity<>(headers), startDeadline);
-                if (rankingDeadlineReached(deadline)) return Map.of();
-                if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                    log.warn("[KIS] 현재가 HTTP 에러: {} ({}) — attempt {}/{}",
-                        resp.getStatusCode(), stockCode, attempt, attempts);
-                    if (attempt < attempts) { sleepBackoff(attempt); continue; }
-                    return Map.of();
-                }
-                responseBody = resp.getBody();
-                break;
-            } catch (org.springframework.web.client.HttpStatusCodeException hse) {
-                // EGW00201(초당 거래건수 초과)은 500으로 내려올 수 있음 → 본문으로 판별
-                String body = hse.getResponseBodyAsString();
-                boolean isRateLimit = body != null
-                    && (body.contains("EGW00201") || body.contains("초당") || body.contains("rate"));
-                if (isRateLimit && attempt < attempts) {
-                    log.info("[KIS] 현재가 rate-limit ({}) — retry {}/{} after backoff",
-                        stockCode, attempt, attempts);
-                    sleepBackoff(attempt);
-                    continue;
-                }
-                log.warn("[KIS] 현재가 HTTP {} ({})", hse.getStatusCode(), stockCode);
-                return Map.of();
-            } catch (Exception e) {
-                log.warn("[KIS] 현재가 조회 실패 ({}) attempt {}/{}: {}",
-                    stockCode, attempt, attempts, e.getClass().getSimpleName());
-                if (attempt < attempts) { sleepBackoff(attempt); continue; }
-                return Map.of();
-            }
-        }
-        if (responseBody == null) return Map.of();
-
         try {
-            JsonNode root = objectMapper.readTree(responseBody);
-            if (!"0".equals(root.path("rt_cd").asText(""))) return Map.of();
+            String url = KIS_BASE + "/uapi/domestic-stock/v1/quotations/inquire-price"
+                + "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + stockCode;
+            JsonNode root = marketRead(url, "FHKST01010100", deadline);
+            if (root == null) return Map.of();
             JsonNode output = root.path("output");
             if (!isPositivePrice(output.path("stck_prpr").asText(""))) return Map.of();
             Map<String, String> result = new LinkedHashMap<>();
@@ -526,7 +525,7 @@ public class KisApiService {
                 Instant.now().plus(1, ChronoUnit.MINUTES)));
             return result;
         } catch (Exception e) {
-            log.warn("[KIS] 현재가 파싱 실패 ({}): {}", stockCode, e.getMessage());
+            log.warn("[KIS] 현재가 처리 실패 ({}): {}", stockCode, e.getClass().getSimpleName());
             return Map.of();
         }
     }
@@ -1004,13 +1003,8 @@ public class KisApiService {
                 + "&FID_RANK_SORT_CLS_CODE=0"
                 + "&FID_ETC_CLS_CODE=0";
 
-            ResponseEntity<String> resp = exchangeRanking(url, "FHPTJ04400000", deadlineNanos);
-            if (resp == null || !resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                return SourceBatch.unavailable();
-            }
-
-            JsonNode root = objectMapper.readTree(resp.getBody());
-            if (!"0".equals(root.path("rt_cd").asText(""))) return SourceBatch.unavailable();
+            JsonNode root = marketRead(url, "FHPTJ04400000", deadlineNanos);
+            if (root == null) return SourceBatch.unavailable();
             JsonNode output = root.path("output");
             if (!output.isArray()) return SourceBatch.unavailable();
 
@@ -1099,17 +1093,17 @@ public class KisApiService {
     }
 
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days) {
-        return fetchInvestorFlowSnapshot(stockCode, days, null, restTemplate, Long.MAX_VALUE);
+        return readInvestorFlow(stockCode, days, null, Long.MAX_VALUE);
     }
 
     /** Existing investor endpoint through the short client, without enabling extended evidence. */
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, long deadlineNanos) {
-        return fetchInvestorFlowSnapshot(stockCode, days, null, extendedRestTemplate, deadlineNanos);
+        return readInvestorFlow(stockCode, days, null, deadlineNanos);
     }
 
     /** The exact completed session window shares the short client's existing time budget. */
     public InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, LocalDate expectedEnd, long deadlineNanos) {
-        return fetchInvestorFlowSnapshot(stockCode, days, expectedEnd, extendedRestTemplate, deadlineNanos);
+        return readInvestorFlow(stockCode, days, expectedEnd, deadlineNanos);
     }
 
     static final Duration BOUNDED_INVESTOR_FLOW_AGE = Duration.ofSeconds(180);
@@ -1136,8 +1130,8 @@ public class KisApiService {
         return latestCompleted != null && !date.isAfter(latestCompleted);
     }
 
-    private InvestorFlowSnapshot fetchInvestorFlowSnapshot(String stockCode, int days, LocalDate expectedEnd,
-                                                            RestTemplate client, long deadline) {
+    private InvestorFlowSnapshot readInvestorFlow(String stockCode, int days, LocalDate expectedEnd,
+                                                            long deadline) {
         if (!isAvailable() || stockCode == null || !stockCode.matches("[0-9]{6}") || days < 1 || days > 30
             || Thread.currentThread().isInterrupted() || KisRestThrottle.remaining(deadline) <= 0) return null;
 
@@ -1163,47 +1157,10 @@ public class KisApiService {
 
         try {
             if (deadline != Long.MAX_VALUE && KisRestThrottle.remaining(deadline) <= TimeUnit.SECONDS.toNanos(4)) return null;
-            String token = getAccessToken(client, deadline);
-            if (token == null) return null;
-
             String url = KIS_BASE + "/uapi/domestic-stock/v1/quotations/inquire-investor"
-                + "?FID_COND_MRKT_DIV_CODE=J"
-                + "&FID_INPUT_ISCD=" + stockCode;
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBearerAuth(token);
-            headers.set("appkey", kisProperties.appKey());
-            headers.set("appsecret", kisProperties.appSecret());
-            headers.set("tr_id", "FHKST01010900");
-            String responseBody = null;
-            int attempts = deadline == Long.MAX_VALUE ? MAX_RETRIES : 1;
-            for (int attempt = 1; attempt <= attempts; attempt++) {
-                try {
-                    KisRestThrottle.check(deadline);
-                    if (deadline != Long.MAX_VALUE && KisRestThrottle.remaining(deadline) <= TimeUnit.SECONDS.toNanos(2)) return null;
-                    ResponseEntity<String> resp = exchange(client, url, HttpMethod.GET, new HttpEntity<>(headers), deadline);
-                    KisRestThrottle.check(deadline);
-                    if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                        if (attempt < attempts) { sleepBackoff(attempt); continue; }
-                        return null;
-                    }
-                    responseBody = resp.getBody();
-                    break;
-                } catch (org.springframework.web.client.HttpStatusCodeException hse) {
-                    String body = hse.getResponseBodyAsString();
-                    boolean isRateLimit = body != null
-                        && (body.contains("EGW00201") || body.contains("\uCD08\uB2F9") || body.contains("rate"));
-                    if (isRateLimit && attempt < attempts) {
-                        sleepBackoff(attempt);
-                        continue;
-                    }
-                    throw hse;
-                }
-            }
-            if (responseBody == null || responseBody.length() > 1_048_576) return null;
-
-            JsonNode root = objectMapper.readTree(responseBody);
+                + "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + stockCode;
+            JsonNode root = marketRead(url, "FHKST01010900", deadline);
+            if (root == null) return null;
             if (!root.path("rt_cd").isTextual() || !"0".equals(root.path("rt_cd").asText())) return null;
             JsonNode outputArr = root.path("output");
             if (!outputArr.isArray() || outputArr.isEmpty() || outputArr.size() > 100) return null;
@@ -1271,24 +1228,30 @@ public class KisApiService {
     }
 
     public List<ConditionCandidate> fetchDoubleNetBuyCandidates(int limit, int days) {
-        return fetchDoubleNetBuyCandidates(limit, days, Instant.now(), System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+        return fetchDoubleNetBuySnapshot(limit, days).rows();
+    }
+
+    public SourceBatch<ConditionCandidate> fetchDoubleNetBuySnapshot(int limit, int days) {
+        return fetchDoubleNetBuySnapshot(limit, days, Instant.now(), System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
     }
 
     List<ConditionCandidate> fetchDoubleNetBuyCandidates(int limit, int days, Instant asOf, long deadline) {
-        if (!isAvailable() || limit <= 0 || days <= 0 || days > 30 || rankingDeadlineReached(deadline)) return List.of();
-        // The intraday row is provisional. Every stock must use the very same completed sessions.
-        LocalDate expectedEnd = latestCompletedInvestorFlowDate(asOf);
-        if (expectedEnd == null) return List.of();
+        return fetchDoubleNetBuySnapshot(limit, days, asOf, deadline).rows();
+    }
 
+    SourceBatch<ConditionCandidate> fetchDoubleNetBuySnapshot(int limit, int days, Instant asOf, long deadline) {
+        if (!isAvailable() || limit <= 0 || days <= 0 || days > 30 || rankingDeadlineReached(deadline))
+            return SourceBatch.unavailable();
+        // Never treat a missing ranking, flow or quote as a confirmed rejection.
+        LocalDate expectedEnd = latestCompletedInvestorFlowDate(asOf);
+        if (expectedEnd == null) return SourceBatch.unavailable();
+        var sources = List.of(fetchForeignNetBuyRankingSnapshot(Math.max(limit * 3, 15), deadline),
+            fetchRealtimeVolumeRankingSnapshot(Math.max(limit * 3, 15), deadline),
+            fetchRealtimeGainersRankingSnapshot(Math.max(limit * 2, 10), deadline));
+        boolean ranked = sources.stream().allMatch(batch -> batch.complete() && batch.fetchedAt() != null && !batch.rows().isEmpty());
         LinkedHashMap<String, RankedStock> seedMap = new LinkedHashMap<>();
-        for (RankedStock stock : fetchForeignNetBuyRankingSnapshot(Math.max(limit * 3, 15), deadline).rows()) {
-            seedMap.putIfAbsent(stock.code(), stock);
-        }
-        for (RankedStock stock : fetchRealtimeVolumeRankingSnapshot(Math.max(limit * 3, 15), deadline).rows()) {
-            seedMap.putIfAbsent(stock.code(), stock);
-        }
-        for (RankedStock stock : fetchRealtimeGainersRankingSnapshot(Math.max(limit * 2, 10), deadline).rows()) {
-            seedMap.putIfAbsent(stock.code(), stock);
+        for (var source : sources) {
+            for (RankedStock stock : source.rows()) seedMap.putIfAbsent(stock.code(), stock);
         }
         if (seedMap.isEmpty()) {
             for (String code : DEFAULT_CONDITION_SEED_CODES) {
@@ -1347,10 +1310,12 @@ public class KisApiService {
             ));
         }
 
-        log.info("[KIS] double-buy end={} days={} pool={} inspected={} measured={} doubleBuys={} priced={}",
-            expectedEnd, days, seedMap.size(), inspected, measured, doubleBuys, candidates.size());
+        boolean complete = ranked && inspected == Math.min(60, seedMap.size()) && inspected == measured
+            && doubleBuys == candidates.size() && !rankingDeadlineReached(deadline);
+        log.info("[KIS] double-buy end={} days={} pool={} inspected={} measured={} doubleBuys={} priced={} complete={}",
+            expectedEnd, days, seedMap.size(), inspected, measured, doubleBuys, candidates.size(), complete);
         candidates.sort(Comparator.comparingLong(ConditionCandidate::totalSmartNet).reversed());
-        return candidates.size() <= limit ? candidates : new ArrayList<>(candidates.subList(0, limit));
+        return new SourceBatch<>(candidates.subList(0, Math.min(limit, candidates.size())), Instant.now(), complete);
     }
 
     private List<RankedStock> fetchRankingStocks(String cacheKey, String trId, String path, String marketDiv,
@@ -1397,13 +1362,8 @@ public class KisApiService {
                 + "&FID_VOL_CNT=0"
                 + "&FID_INPUT_DATE_1=";
 
-            ResponseEntity<String> resp = exchangeRanking(url, trId, deadlineNanos);
-            if (resp == null || !resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
-                return SourceBatch.unavailable();
-            }
-
-            JsonNode root = objectMapper.readTree(resp.getBody());
-            if (!"0".equals(root.path("rt_cd").asText(""))) return SourceBatch.unavailable();
+            JsonNode root = marketRead(url, trId, deadlineNanos);
+            if (root == null) return SourceBatch.unavailable();
             JsonNode output = root.path("output");
             if (!output.isArray()) return SourceBatch.unavailable();
 
@@ -1443,18 +1403,64 @@ public class KisApiService {
         }
     }
 
-    private ResponseEntity<String> exchangeRanking(String url, String trId, long deadlineNanos) {
-        if (deadlineNanos == Long.MAX_VALUE) {
-            return exchange(restTemplate, url, HttpMethod.GET, new HttpEntity<>(buildHeaders(trId)));
+    // All ranking, investor and price requests share the same throttle and original scan deadline.
+    // Keep a two-second connect/read reserve for the short client, including after a retry.
+    private JsonNode marketRead(String url, String trId, long deadline) {
+        boolean bounded = deadline != Long.MAX_VALUE;
+        long startBy = bounded ? deadline - TimeUnit.SECONDS.toNanos(2) : deadline;
+        RestTemplate client = bounded ? extendedRestTemplate : restTemplate;
+        if (rankingDeadlineReached(startBy)) return null;
+        return marketRead(url, trId, deadline, client, getAccessToken(client, startBy), 1_048_576);
+    }
+
+    private JsonNode marketRead(String url, String trId, long deadline, RestTemplate client, String token, int maxChars) {
+        boolean bounded = deadline != Long.MAX_VALUE;
+        long startBy = bounded ? deadline - TimeUnit.SECONDS.toNanos(2) : deadline;
+        int attempts = bounded ? 2 : MAX_RETRIES;
+        boolean refreshed = false;
+        for (int attempt = 1; attempt <= attempts && token != null; attempt++) {
+            if (rankingDeadlineReached(startBy)) return null;
+            int status;
+            String body;
+            try {
+                var response = exchange(client, url, HttpMethod.GET, new HttpEntity<>(buildHeaders(trId, token)), startBy);
+                status = response.getStatusCode().value();
+                body = response.getBody();
+            } catch (org.springframework.web.client.HttpStatusCodeException http) {
+                status = http.getStatusCode().value();
+                body = http.getResponseBodyAsString();
+            } catch (org.springframework.web.client.ResourceAccessException transport) {
+                status = 0;
+                body = null;
+            }
+            if (rankingDeadlineReached(deadline)) return null;
+            JsonNode result = null;
+            if (body != null && body.length() <= maxChars) {
+                try { result = objectMapper.readTree(body); }
+                catch (com.fasterxml.jackson.core.JsonProcessingException ignored) { /* never log raw bodies */ }
+            }
+            if (status >= 200 && status < 300 && result != null && "0".equals(result.path("rt_cd").asText())) {
+                if (attempt > 1) log.info("[KIS] read recovered tr={} attempt={}", trId, attempt);
+                return result;
+            }
+            String code = result == null ? "" : result.path("msg_cd").asText("");
+            if (!code.matches("[A-Z]{3}[0-9]{5}")) code = "UNKNOWN";
+            // Only the saved-condition endpoint treats this KIS code as a measured empty set.
+            if (status == 200 && "HHKST03900400".equals(trId) && "MCA05918".equals(code)) return result;
+            log.warn("[KIS] read failed tr={} http={} code={} attempt={}", trId, status, code, attempt);
+            if ("EGW00123".equals(code) || "EGW00121".equals(code)) {
+                if (refreshed || attempt == attempts || rankingDeadlineReached(startBy)) return null;
+                token = replaceRejected(token, client, startBy);
+                refreshed = true;
+                continue;
+            }
+            boolean transientFailure = "EGW00201".equals(code) || status == 429 || status == 0
+                || (status >= 500 && status <= 504 && "UNKNOWN".equals(code));
+            if (!transientFailure || attempt == attempts || refreshed
+                || KisRestThrottle.remaining(startBy) <= TimeUnit.MILLISECONDS.toNanos(BASE_BACKOFF_MS * attempt)) return null;
+            sleepBackoff(attempt);
         }
-        // Reserve the extended client's connection and read timeouts before starting the HTTP request.
-        long requestStartDeadline = deadlineNanos - TimeUnit.SECONDS.toNanos(2);
-        if (rankingDeadlineReached(requestStartDeadline)) return null;
-        String token = getAccessToken(extendedRestTemplate, deadlineNanos);
-        if (token == null || rankingDeadlineReached(requestStartDeadline)) return null;
-        var response = exchange(extendedRestTemplate, url, HttpMethod.GET,
-            new HttpEntity<>(buildHeaders(trId, token)), requestStartDeadline);
-        return rankingDeadlineReached(deadlineNanos) ? null : response;
+        return null;
     }
 
     private static boolean rankingDeadlineReached(long deadlineNanos) {

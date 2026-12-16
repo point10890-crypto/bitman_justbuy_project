@@ -382,7 +382,7 @@ public class MainConditionService {
                     snapshot.get().asOf(),
                     snapshot.get().sourceStatus(),
                     snapshot.get().signals(),
-                    latestAnalysis(section.legacyMode())
+                    snapshot.get().signals().isEmpty() ? null : latestAnalysis(section.legacyMode())
                 );
             }
         }
@@ -399,7 +399,7 @@ public class MainConditionService {
                     snapshot.get().asOf(),
                     snapshot.get().sourceStatus(),
                     snapshot.get().signals(),
-                    latestAnalysis(section.legacyMode())
+                    snapshot.get().signals().isEmpty() ? null : latestAnalysis(section.legacyMode())
                 );
             }
         }

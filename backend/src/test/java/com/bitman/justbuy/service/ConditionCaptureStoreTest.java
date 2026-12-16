@@ -103,6 +103,24 @@ class ConditionCaptureStoreTest {
         try (var files = Files.list(dir)) { assertThat(files.count()).isZero(); }
     }
 
+    @Test void isolatesLeaderScansFromHomePublicationsAndPrunesExpiredFiles() throws Exception {
+        var mapper = new ObjectMapper();
+        Path expired = Files.createFile(dir.resolve("2026-08-14-leaders.jsonl"));
+        var clock = new MutableClock(now);
+        var store = new ConditionCaptureStore(mapper, mock(KisApiService.class), dir, clock);
+        store.record("publication", "FLOW_LEADER", "pool", now, Map.of("sourceStatus", "PRECOMPUTED"));
+        store.record("realtime_snapshot", "FLOW_LEADER", "pool", now, Map.of("sourceStatus", "LEADER_SCAN"));
+        clock.at = now.plusSeconds(600);
+        store.record("realtime_snapshot", "FLOW_LEADER", "pool", clock.instant(), Map.of("sourceStatus", "REALTIME_EMPTY"));
+        var rows = Files.readAllLines(dir.resolve("2026-10-14-leaders.jsonl"));
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0)).contains("LEADER_SCAN").doesNotContain("PRECOMPUTED");
+        assertThat(rows.get(1)).contains("REALTIME_EMPTY", clock.instant().toString());
+        assertThat(Files.readAllLines(dir.resolve("2026-10-14.jsonl"))).hasSize(3);
+        assertThat(expired).doesNotExist();
+        assertThat(dir.resolve("2026-10-14-breakout.jsonl")).doesNotExist();
+    }
+
     @Test void keepsBreakoutPoolStagesAfterTheSharedDailyFileReachesItsCap() throws Exception {
         var mapper = new ObjectMapper();
         var store = new ConditionCaptureStore(mapper, mock(KisApiService.class), dir, Clock.fixed(now, ZoneOffset.UTC));

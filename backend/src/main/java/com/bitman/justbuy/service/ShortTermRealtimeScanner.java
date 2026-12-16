@@ -179,6 +179,9 @@ public class ShortTermRealtimeScanner {
         }
         List<ConditionSignalDto> signals = selection.signals().isEmpty() ? List.of()
             : publish(selection.signals(), verified, publishedAt);
+        if (!rankings.complete() || !selection.complete()) {
+            signals = signals.stream().map(ConditionSignalDto::withLimitedCoverage).toList();
+        }
         boolean confirmedEmpty = rankings.complete() && selection.complete() && signals.isEmpty();
         latest = new ScanSnapshot(
             nowKst(publishedAt),
@@ -192,8 +195,9 @@ public class ShortTermRealtimeScanner {
             "asOf", latest.asOf(), "sourcesComplete", rankings.complete(), "selectionComplete", selection.complete(),
             "signals", signals));
         recordTrackableSignals(signals, publishedAt);
-        log.info("[ShortTermRealtime] scan completed: picks={}, volumeRank={}, gainerRank={}, foreignRank={}",
-            signals.size(), rankings.volume().rows().size(), rankings.gainers().rows().size(), rankings.foreign().rows().size());
+        log.info("[ShortTermRealtime] scan completed: picks={}, volumeRank={}, gainerRank={}, foreignRank={}, turnoverRank={}, sourcesComplete={}, selectionComplete={}",
+            signals.size(), rankings.volume().rows().size(), rankings.gainers().rows().size(), rankings.foreign().rows().size(),
+            rankings.turnover().rows().size(), rankings.complete(), selection.complete());
         return latest;
     }
 

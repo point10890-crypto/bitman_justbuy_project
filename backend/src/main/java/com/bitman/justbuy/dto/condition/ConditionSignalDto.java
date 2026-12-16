@@ -38,6 +38,16 @@ public record ConditionSignalDto(
             capturedAt, null);
     }
 
+    /** A verified row does not imply that the entire candidate pool was observable. */
+    public ConditionSignalDto withLimitedCoverage() {
+        var flags = new java.util.ArrayList<String>();
+        flags.add("일부 후보의 시세나 수급을 확인하지 못해 검증된 종목만 표시합니다.");
+        if (riskFlags != null) flags.addAll(riskFlags);
+        return new ConditionSignalDto(section, mode, rank, stockName, stockCode, capturePrice, currentPrice,
+            highPrice, stopLoss, maxReturnPct, status, ruleScore, aiScore, finalScore, summary, evidence,
+            List.copyOf(flags), invalidation, capturedAt, conditionChecks);
+    }
+
     public ConditionSignalDto withChecks(List<ConditionCheck> checks) {
         return new ConditionSignalDto(section, mode, rank, stockName, stockCode, capturePrice, currentPrice,
             highPrice, stopLoss, maxReturnPct, status, ruleScore, aiScore, finalScore, summary, evidence,

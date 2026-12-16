@@ -30,11 +30,11 @@ public class ConditionCaptureStore {
     private static final Logger log = LoggerFactory.getLogger(ConditionCaptureStore.class);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final long SHARED_SEGMENT_BYTES = 128L * 1024 * 1024;
-    private static final long BREAKOUT_SEGMENT_BYTES = 16L * 1024 * 1024;
+    private static final long SIDECAR_SEGMENT_BYTES = 16L * 1024 * 1024;
     private static final int SHARED_DAILY_SEGMENTS = 3;
-    private static final int BREAKOUT_DAILY_SEGMENTS = 2;
+    private static final int SIDECAR_DAILY_SEGMENTS = 2;
     private static final Pattern CAPTURE_FILE = Pattern.compile(
-        "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-breakout)?(?:-part-([0-9]{6}))?\\.jsonl");
+        "[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-breakout|-leaders)?(?:-part-([0-9]{6}))?\\.jsonl");
     private static final Set<String> BREAKOUT_KINDS = Set.of(
         "source", "candidate_selection", "verified_publication", "realtime_snapshot");
     private final ObjectMapper mapper;
@@ -77,12 +77,13 @@ public class ConditionCaptureStore {
         Instant recordedAt = clock.instant();
         long minute=recordedAt.getEpochSecond()/60;
         String key=kind+":"+mode+":"+code;
-        String sidecarKey = "breakout-sidecar:" + key;
+        boolean leaderSnapshot = "FLOW_LEADER".equals(mode) && "pool".equals(code) && "realtime_snapshot".equals(kind);
+        String sidecarKey = "section-sidecar:" + key;
         // These callers repeatedly refetch a daily chart or reread a stored snapshot, including before the market opens.
         boolean distinctPayload = ("daily".equals(kind) && "ALL_SECTIONS".equals(mode) && !"pool".equals(code))
             || ("source".equals(kind) && "JONGGA_V2".equals(mode) && "pool".equals(code));
         boolean shared = distinctPayload || !Objects.equals(written.getIfPresent(key), minute);
-        boolean sidecar = isBreakoutStage(kind, mode, code, data)
+        boolean sidecar = (leaderSnapshot || isBreakoutStage(kind, mode, code, data))
             && !Objects.equals(written.getIfPresent(sidecarKey), minute);
         if (!shared && !sidecar) return;
         LocalDate day = recordedAt.atZone(KST).toLocalDate();
@@ -99,7 +100,8 @@ public class ConditionCaptureStore {
             row.put("observedAt",observedAt.toString()); row.put("recordedAt",recordedAt.toString());
             row.put("data",data);
             byte[] line = (mapper.writeValueAsString(row) + "\n").getBytes(StandardCharsets.UTF_8);
-            if (sidecar && append(day + "-breakout", line, BREAKOUT_SEGMENT_BYTES, BREAKOUT_DAILY_SEGMENTS))
+            if (sidecar && append(day + (leaderSnapshot ? "-leaders" : "-breakout"), line,
+                    SIDECAR_SEGMENT_BYTES, SIDECAR_DAILY_SEGMENTS))
                 written.put(sidecarKey, minute);
             if (shared && append(day.toString(), line, SHARED_SEGMENT_BYTES, SHARED_DAILY_SEGMENTS)) {
                 if (distinctPayload) payloads.put(key, new PayloadFingerprint(day, digest));
