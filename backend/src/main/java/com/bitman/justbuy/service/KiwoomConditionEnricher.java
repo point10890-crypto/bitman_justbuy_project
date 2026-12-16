@@ -67,7 +67,7 @@ public class KiwoomConditionEnricher {
             return new ConditionSignalDto(signal.section(),signal.mode(),signal.rank(),signal.stockName(),signal.stockCode(),
                 signal.capturePrice(),signal.currentPrice(),signal.highPrice(),signal.stopLoss(),signal.maxReturnPct(),signal.status(),
                 signal.ruleScore(),signal.aiScore(),signal.finalScore(),signal.summary(),List.copyOf(evidence),signal.riskFlags(),
-                signal.invalidation(),signal.capturedAt());
+                signal.invalidation(),signal.capturedAt(),signal.conditionChecks());
         }
         private static String label(String part) {return switch(part) {case "quote" -> "시세";case "valuation" -> "PER/PBR/ROE";case "technical" -> "일봉";default -> "수급";};}
         private static String number(Object value) {

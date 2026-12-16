@@ -1,6 +1,7 @@
 package com.bitman.justbuy.service;
 
 import com.bitman.justbuy.dto.condition.ConditionSignalDto;
+import com.bitman.justbuy.dto.condition.ConditionCheck;
 import org.junit.jupiter.api.Test;
 import java.time.*;
 import java.util.*;
@@ -82,7 +83,13 @@ class KiwoomConditionEnricherTest {
     }
     @Test void attachingIndependentFactsDoesNotChangePrimaryPriceFlowOrScores() {
         ready(Map.of("quote",fact("quote"),"investorDaily",fact("investorDaily")));var result=enricher.enrich(names);
-        ConditionSignalDto original=signal();var observed=result.attach(original);
+        var checks = List.of(
+            new ConditionCheck("liquidity.0", "liquidity", "거래대금", "PASS", "110억", "KIS", NOW.toString()),
+            new ConditionCheck("technical.1", "technical", "전일 고가 돌파", "PASS", "71,000", "KIS", NOW.toString()),
+            new ConditionCheck("technical.2", "technical", "등락률", "PASS", "+4.12%", "KIS", NOW.toString()));
+        ConditionSignalDto original=signal().withChecks(checks);var observed=result.attach(original);
+        assertThat(observed.conditionChecks()).containsExactlyElementsOf(checks);
+        assertThat(result.attach(observed)).isEqualTo(observed);
         assertThat(observed.currentPrice()).isEqualTo("71,000");assertThat(observed.ruleScore()).isEqualTo(75);
         assertThat(observed.evidence()).contains("KIS 원자료 외국인 300주").anyMatch(line->line.contains("100주 / 기관 200주"));
         assertThat(observed.capturePrice()).isEqualTo(original.capturePrice());assertThat(observed.finalScore()).isEqualTo(original.finalScore());
