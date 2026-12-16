@@ -22,11 +22,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.text.Collator;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import jakarta.annotation.PreDestroy;
@@ -258,14 +260,9 @@ public class SubscriptionService {
 
     private static Comparator<User> newestApprovalRequestFirst() {
         return Comparator
-            .comparing(SubscriptionService::approvalRequestTime, Comparator.nullsFirst(Comparator.naturalOrder()))
-            .reversed()
-            .thenComparing(User::getName, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER));
-    }
-
-    private static LocalDateTime approvalRequestTime(User user) {
-        LocalDateTime requestedAt = user.getSubscriptionRequestedAt();
-        return requestedAt != null ? requestedAt : user.getCreatedAt();
+            .comparing(User::getSubscriptionRequestedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+            .thenComparing(User::getName, Comparator.nullsLast(Collator.getInstance(Locale.KOREAN)))
+            .thenComparing(User::getId, Comparator.nullsLast(Comparator.comparing(UUID::toString)));
     }
 
     // A legacy approval changes access, but only a matched deposit counts toward receipts.

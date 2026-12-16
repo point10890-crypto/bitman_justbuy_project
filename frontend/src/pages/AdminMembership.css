@@ -175,3 +175,86 @@
   justify-content: space-between;
   gap: 4px 12px;
 }
+
+.admin-recent {
+  background: var(--ops-ink);
+  color: #f5f8fc;
+  border: 1px solid var(--ops-line);
+  border-radius: 16px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.admin-recent > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.admin-recent h2 { font-weight: 750; font-size: 17px; }
+.admin-recent p, .admin-recent small {
+  display: block;
+  font-size: 12px;
+  color: var(--ops-sub);
+  margin: 4px 0 0;
+}
+.admin-recent > p { padding: 0 18px 18px; }
+.admin-recent ol { padding: 0; margin: 0; list-style: none; }
+.admin-recent li {
+  display: grid;
+  grid-template-columns: 168px 1fr 1fr auto;
+  align-items: center;
+  gap: 6px 16px;
+  border-top: 1px solid var(--ops-line);
+  padding: 12px 18px;
+}
+.admin-recent-time { font-size: 13px; color: #c0cee0; }
+.admin-recent .needs-review { color: var(--ops-gold); font-weight: 700; }
+.admin-recent button {
+  padding: 8px 14px;
+  min-height: 40px;
+  border-radius: 9px;
+  font-weight: 650;
+  color: inherit;
+  border: 1px solid #3b4b63;
+  background: transparent;
+  font-size: 13px;
+  cursor: pointer;
+}
+.admin-recent button:hover, .admin-recent button:focus-visible { border-color: var(--ops-gold); }
+.admin-recent button:disabled { opacity: .55; cursor: wait; }
+.admin-recent .admin-confirm { background: var(--ops-gold); color: #141923; border-color: var(--ops-gold); }
+.admin-table th[aria-sort] { color: var(--ops-green); white-space: nowrap; }
+.admin-table td.admin-request-time { font-variant-numeric: tabular-nums; }
+@media (min-width: 761px) {
+  .admin-table td.admin-request-time { min-width: 116px; line-height: 1.55; }
+}
+@media (max-width: 760px) {
+  .admin-recent > header, .admin-recent li { padding: 14px; }
+  .admin-recent li { grid-template-columns: minmax(0, 1fr) auto; }
+  .admin-recent-time { grid-column: 1 / -1; }
+  .admin-recent-member, .admin-recent-state { grid-column: 1; }
+  .admin-recent li button { grid-column: 2; grid-row: 2 / 4; }
+  .admin-recent button { min-height: 44px; }
+}
+
+@media (min-width: 821px) {
+  .admin-request-table th, .admin-request-table td {
+    padding-inline: 8px;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  .admin-request-table th { white-space: nowrap; }
+  .admin-request-table td:nth-child(2) { min-width: 118px; }
+  .admin-request-table td:nth-child(4) { min-width: 120px; }
+  .admin-request-table td.admin-row-actions {
+    display: table-cell;
+    vertical-align: middle;
+    white-space: nowrap;
+    width: 1%;
+  }
+  .admin-request-table .admin-row-actions button { padding-inline: 10px; white-space: nowrap; }
+  .admin-request-table .admin-row-actions button + button { margin-left: 6px; }
+}

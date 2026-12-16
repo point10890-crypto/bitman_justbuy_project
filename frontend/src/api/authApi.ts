@@ -289,6 +289,7 @@ export async function applySubscription(token: string, depositorName: string, pl
 export async function fetchPendingSubscriptions(token: string): Promise<UserDto[]> {
   const res = await apiFetch(`${API_BASE}/api/admin/subscriptions/pending`, {
     headers: authHeaders(token),
+    cache: 'no-store',
   })
   if (!res.ok) await handleError(res)
   return res.json()
@@ -362,6 +363,7 @@ export async function rejectSubscription(token: string, userId: string, snapshot
 export async function fetchAllUsers(token: string): Promise<UserDto[]> {
   const res = await apiFetch(`${API_BASE}/api/admin/users`, {
     headers: authHeaders(token),
+    cache: 'no-store',
   })
   if (!res.ok) await handleError(res)
   return res.json()

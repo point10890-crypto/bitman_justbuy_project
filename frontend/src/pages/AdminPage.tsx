@@ -5,8 +5,11 @@ import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { getSubscriptionPlan } from '../lib/subscriptionPlans'
 import { isSixMonthUpgradePending, subscriptionUpgradeEndDate } from '../lib/subscriptionUpgrade'
 import { isSubscriptionExpired, memberTierOf, todayKst } from '../lib/memberTier'
-import { approvalFilters, matchesFocus, memberFilters, memberOverview, membershipLabel, sameSubscriptionRequest, type AdminFocus } from '../lib/adminMembers'
-import { ApprovalDialog, MemberFilters, MemberOverview } from './AdminMembership'
+import {
+  approvalFilters, kstTimestamp, matchesFocus, memberFilters, memberOverview, membershipLabel,
+  newestRequestFirst, recentRequests, requestDate, requestTimeLabel, sameSubscriptionRequest, type AdminFocus,
+} from '../lib/adminMembers'
+import { ApprovalDialog, MemberFilters, MemberOverview, RecentRequests } from './AdminMembership'
 import {
   approveSubscription,
   adminResetPassword,
@@ -146,11 +149,6 @@ function formatDate(value?: string | null) {
   return new Date(kstTimestamp(value)).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })
 }
 
-// Spring LocalDateTime timestamps without a zone are already in Korean time.
-function kstTimestamp(value: string) {
-  return value.includes('T') && !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(value) ? value + '+09:00' : value
-}
-
 function formatDateTime(value?: string | null) {
   if (!value) return '-'
   return new Date(kstTimestamp(value)).toLocaleString('ko-KR', {
@@ -221,6 +219,10 @@ function runTriggerLabel(trigger?: string | null) {
   return trigger.replaceAll('_', ' ')
 }
 
+function isMemberView(view: AdminView) {
+  return view === 'dashboard' || view === 'subscriptions' || view === 'approvals' || view === 'members'
+}
+
 function matchesUserSearch(user: UserDto, rawQuery: string) {
   const q = rawQuery.trim().toLowerCase()
   if (!q) return true
@@ -232,39 +234,6 @@ function matchesUserSearch(user: UserDto, rawQuery: string) {
     user.subscription === 'PENDING' ? String(plan.price) : null,
   ].join(' ').toLowerCase()
   return q.replaceAll(',', '').split(/ +/).every(term => fields.includes(term))
-}
-
-function requestDate(user: UserDto) {
-  // 과거 신청 기록을 현재 대기 건의 입금 확인에 쓰지 않는다.
-  return user.subscription === 'PENDING' ? user.subscriptionRequestedAt
-    : user.lastSubscriptionRequestedAt ?? user.subscriptionRequestedAt
-}
-
-function requestTimestamp(user: UserDto) {
-  const value = requestDate(user)
-  if (!value) return 0
-  const millis = Date.parse(kstTimestamp(value))
-  if (!Number.isFinite(millis)) return 0
-  // Spring LocalDateTime은 밀리초보다 더 정밀할 수 있다.
-  const fraction = value.match(/[.]([0-9]+)/)?.[1] ?? ''
-  return millis * 1000 + Number(fraction.padEnd(6, '0').slice(3, 6))
-}
-
-function newestApprovalRequestFirst(a: UserDto, b: UserDto) {
-  return Number(b.subscription === 'PENDING') - Number(a.subscription === 'PENDING')
-    || requestTimestamp(b) - requestTimestamp(a)
-    || a.name.localeCompare(b.name, 'ko-KR')
-    || a.id.localeCompare(b.id)
-}
-
-const requestTimeFormat = new Intl.DateTimeFormat('ko-KR', {
-  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-})
-
-function requestTimeLabel(user: UserDto) {
-  const timestamp = requestTimestamp(user)
-  return timestamp ? requestTimeFormat.format(Math.floor(timestamp / 1000)) : '시각 미기록'
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -313,16 +282,10 @@ export default function AdminPage() {
     const version = ++requestVersion.current
     if (showSpinner) setLoading(true)
     try {
-      const [all, pending] = await Promise.all([
-        fetchAllUsers(token),
-        fetchPendingSubscriptions(token),
-      ])
+      // One snapshot keeps counts and rows together. Recheck pending requests immediately before a decision.
+      const all = await fetchAllUsers(token)
       if (version !== requestVersion.current) return false
-      const current = new Map(all.map(user => [user.id, user]))
-      for (const user of pending) {
-        if (user.subscription === 'PENDING' && user.role === 'USER' && current.get(user.id)?.role !== 'ADMIN') current.set(user.id, user)
-      }
-      setUsers([...current.values()])
+      setUsers(all)
       setToday(todayKst())
       setMemberDataReady(true)
       return true
@@ -382,14 +345,19 @@ export default function AdminPage() {
     setHistoryMember(null)
     setApproval(null)
     if (view === 'system') loadSystem()
-    if (view === 'subscriptions' || view === 'approvals') void loadUsers(false)
+    if (isMemberView(view)) void loadUsers(false).then(ok => {
+      if (ok) markRefreshed('회원 및 구독')
+    })
   }, [view])
 
   useEffect(() => {
-    if ((view !== 'subscriptions' && view !== 'approvals') || approval || editingUser || historyMember || actionId) return
+    if (!isMemberView(view) || approval || editingUser || historyMember || actionId) return
     const refresh = async () => {
       if (document.hidden || actionLock.current) return
-      if (await loadUsers(false)) markRefreshed('회원 및 구독')
+      if (await loadUsers(false)) {
+        markRefreshed('회원 및 구독')
+        if (view === 'dashboard') setLedgerRevision(value => value + 1)
+      }
     }
     const timer = window.setInterval(refresh, 60_000)
     window.addEventListener('focus', refresh)
@@ -416,20 +384,19 @@ export default function AdminPage() {
   }, [menuOpen])
 
   const stats = useMemo(() => memberOverview(users, today), [users, today])
-  const filteredUsers = useMemo(() => users.filter(user =>
-    matchesFocus(user, focus, today) && matchesUserSearch(user, search)
-  ), [users, search, focus, today])
-  const filteredPendingUsers = useMemo(() => filteredUsers
-    .filter(user => user.role === 'USER' && user.subscription === 'PENDING')
-    .sort(newestApprovalRequestFirst), [filteredUsers])
-  const visibleSubscriptionUsers = useMemo(() => filteredUsers
-    .filter(user => user.role === 'USER')
-    .sort((a, b) => {
-      if (focus === 'expiring' && a.subscriptionEndDate !== b.subscriptionEndDate) {
-        return a.subscriptionEndDate!.localeCompare(b.subscriptionEndDate!)
-      }
-      return newestApprovalRequestFirst(a, b)
-    }), [filteredUsers, focus])
+  const recent = useMemo(() => view === 'dashboard' ? recentRequests(users) : [], [users, view])
+  const filteredUsers = useMemo(() => {
+    if (!isMemberView(view) || view === 'dashboard') return []
+    const rows = users.filter(user => matchesFocus(user, focus, today) && matchesUserSearch(user, search))
+    if (view === 'members' && !focus) return rows
+    return rows.filter(user => user.role === 'USER' && (view !== 'approvals' || user.subscription === 'PENDING'))
+      .sort((a, b) => {
+        if (focus === 'expiring' && a.subscriptionEndDate !== b.subscriptionEndDate) {
+          return a.subscriptionEndDate!.localeCompare(b.subscriptionEndDate!)
+        }
+        return newestRequestFirst(a, b)
+      })
+  }, [users, search, focus, today, view])
 
   const goAdminView = (nextView: AdminView, nextSearch = '', nextFocus: AdminFocus = null) => {
     setView(nextView)
@@ -473,6 +440,7 @@ export default function AdminPage() {
       if (action === 'revoke') await revokeSubscription(token, user.id)
       const label = { approve: '입금 확인 및 승인', reject: '신청 반려', revoke: '구독 해제' }[action]
       const updated = await loadUsers(false)
+      if (view === 'dashboard') setLedgerRevision(value => value + 1)
       setMessage(`${user.name} 회원 · ${label} 완료.${updated ? '' : ' 목록을 다시 불러와 주세요.'}`)
       if (updated) markRefreshed('회원/구독 데이터')
     } catch (error) {
@@ -788,6 +756,8 @@ export default function AdminPage() {
               else if (filter === 'new' || filter === 'renewal') goAdminView('approvals', '', filter)
               else goAdminView('subscriptions', '', filter)
             }} />}
+            {memberDataReady && <RecentRequests users={recent} busy={!!actionId}
+              onOpen={() => goAdminView('subscriptions')} onApprove={setApproval} onHistory={setHistoryMember} />}
             <SubscriptionLedgerPanel revision={ledgerRevision} />
 
             <div className="admin-dashboard-grid">
@@ -853,19 +823,18 @@ export default function AdminPage() {
               <MemberFilters approvals stats={stats} focus={focus} onChange={filter => goAdminView('approvals', search, filter)} />
               <AdminToolbar search={search} onSearch={setSearch} placeholder="회원명, 이메일, 입금자명, 신청액, ID 검색" />
               <div className="admin-result-summary" data-sort="pending-requested-at-desc-v3">
-                최신 신청순 · 승인대기 검색 결과 {filteredPendingUsers.length}명 / 전체 {stats.pending}명
+                최근 구독 신청순 (한국 시간) · 승인 대기 검색 결과 {filteredUsers.length}명 / 전체 {stats.pending}명
               </div>
               <AdminTable
-                columns={['회원', '이메일', '입금자명', '신청 플랜 / 금액', '신청일', '상태', '액션']}
+                columns={['신청 시각', '회원', '입금자명', '신청 플랜 / 금액', '상태', '액션']} sortColumn="신청 시각" sortOrder="descending"
                 emptyText={loading ? '불러오는 중입니다.' : search.trim() ? '검색된 승인 대기 회원이 없습니다.' : '승인 대기 회원이 없습니다.'}
               >
-                {filteredPendingUsers.map(user => (
+                {filteredUsers.map(user => (
                   <tr key={user.id}>
-                    <td>{user.name}</td>
-                    <td>{user.email}</td>
+                    <td className="admin-request-time">{requestTimeLabel(user)}</td>
+                    <td><div><strong>{user.name}</strong><small className="admin-ident">{user.email}</small></div></td>
                     <td><b>{user.depositorName || '확인 필요'}</b></td>
                     <td><PendingSubscriptionPlanDetails user={user} /></td>
-                    <td>{requestTimeLabel(user)}</td>
                     <td><span>{membershipLabel(user)}</span></td>
                     <td className="admin-row-actions">
                       <button className="admin-confirm" disabled={!!actionId} onClick={() => setApproval(user)}>승인</button>
@@ -889,26 +858,27 @@ export default function AdminPage() {
             <AdminToolbar search={search} onSearch={setSearch} placeholder="회원명, 이메일, 입금자명, ID 검색" />
             {focus === 'expiring' && <div className="admin-filter-banner">한국 시간 기준 오늘부터 7일 이내에 만료되는 이용권입니다. 만료일이 가까운 순서로 표시합니다.</div>}
             <div className="admin-result-summary admin-subscription-summary" role="status">
-              <span>구독 목록 {visibleSubscriptionUsers.length}명 / 일반 회원 {stats.total}명</span>
-              <span>{focus === 'expiring' ? '만료일이 가까운 순' : '승인 대기 우선 · 최신 신청순'} (한국 시간)</span>
+              <span>구독 목록 {filteredUsers.length}명 / 일반 회원 {stats.total}명</span>
+              <span>{focus === 'expiring' ? '만료일이 가까운 순' : '최근 구독 신청순 · 시각 미기록은 마지막'} (한국 시간)</span>
             </div>
             <div className="admin-action-row admin-subscription-actions">
               <button type="button" disabled={!!actionId} onClick={runExpiryNow}>만료 구독 즉시 처리</button>
               <button type="button" onClick={() => goAdminView('approvals', search)}>승인 대기 보기</button>
             </div>
-            <AdminTable columns={['회원', '입금자명', '이용권 / 신청', '승인일', '만료일', '이용 상태', '관리']} emptyText="조건에 맞는 회원이 없습니다.">
-              {visibleSubscriptionUsers.map(user => (
+            <AdminTable columns={['신청 시각', '회원', '입금자명', '이용권', '만료일', '이용 상태', '관리']}
+              sortColumn={focus === 'expiring' ? '만료일' : '신청 시각'} sortOrder={focus === 'expiring' ? 'ascending' : 'descending'} emptyText="조건에 맞는 회원이 없습니다.">
+              {filteredUsers.map(user => (
                 <tr key={user.id}>
+                  <td className="admin-request-time">{requestDate(user) || user.subscription === 'PENDING' ? requestTimeLabel(user) : '—'}</td>
                   <td><div><strong>{user.name}</strong><small className="admin-ident">{user.email}</small></div></td>
                   <td>{user.depositorName || '-'}</td>
                   <td><div>
                     {user.subscription === 'PENDING' ? <PendingSubscriptionPlanDetails user={user} /> : subscriptionPlanSummary(user)}
-                    {(user.subscription === 'PENDING' || requestDate(user)) && (
-                      <small className="admin-ident">신청 {requestTimeLabel(user)}</small>
-                    )}
                   </div></td>
-                  <td>{formatDate(user.subscriptionApprovedAt)}</td>
-                  <td>{formatDate(user.subscriptionEndDate)}</td>
+                  <td><div>
+                    {formatDate(user.subscriptionEndDate)}
+                    {user.subscriptionApprovedAt && <small className="admin-ident">승인 {formatDate(user.subscriptionApprovedAt)}</small>}
+                  </div></td>
                   <td><span>{membershipLabel(user)}</span></td>
                   <td className="admin-row-actions">
                     <button type="button" disabled={!!actionId} onClick={() => setHistoryMember(user)}>처리 내역</button>
@@ -940,6 +910,7 @@ export default function AdminPage() {
             <MemberFilters stats={stats} focus={focus} onChange={filter => goAdminView('members', search, filter)} />
             <AdminToolbar search={search} onSearch={setSearch} placeholder="회원명, 이메일, 입금자명, ID 검색" />
             <div className="admin-result-summary">
+              {focus === 'expiring' ? '만료일이 가까운 순 · ' : focus ? '최근 구독 신청순 · ' : ''}
               회원 검색 결과 {filteredUsers.length}명 / 전체 {users.length}명
             </div>
             <AdminTable columns={['회원ID', '회원', '이메일', '역할', '구독', '가입일', '액션']} emptyText="회원이 없습니다.">
@@ -949,7 +920,9 @@ export default function AdminPage() {
                   <td>{user.name}</td>
                   <td>{user.email}</td>
                   <td>{user.role}</td>
-                  <td><div><StatusBadge status={user.subscription} /><small className="admin-ident">{membershipLabel(user)}</small></div></td>
+                  <td><div><StatusBadge status={user.subscription} /><small className="admin-ident">{membershipLabel(user)}</small>
+                    {(user.subscription === 'PENDING' || requestDate(user)) && <small className="admin-ident">신청 {requestTimeLabel(user)}</small>}
+                  </div></td>
                   <td>{formatDate(user.createdAt)}</td>
                   <td className="admin-row-actions">
                     <button disabled={!!actionId} onClick={() => startEditUser(user)}>수정</button>
@@ -1287,11 +1260,13 @@ function AdminToolbar({ search, onSearch, placeholder }: { search: string; onSea
 }
 
 function AdminTable({
-  columns,
+  columns, sortColumn, sortOrder,
   children,
   emptyText,
 }: {
   columns: string[]
+  sortColumn?: string
+  sortOrder?: 'ascending' | 'descending'
   children: ReactNode
   emptyText: string
 }) {
@@ -1300,9 +1275,11 @@ function AdminTable({
 
   return (
     <div className="admin-table-wrap">
-      <table className="admin-table">
+      <table className={sortColumn ? 'admin-table admin-request-table' : 'admin-table'}>
         <thead>
-          <tr>{columns.map(column => <th key={column}>{column}</th>)}</tr>
+          <tr>{columns.map(column => <th key={column} aria-sort={column === sortColumn ? sortOrder : undefined}>{column}
+            {column === sortColumn && <span aria-hidden="true">{sortOrder === 'ascending' ? ' ↑' : ' ↓'}</span>}
+          </th>)}</tr>
         </thead>
         <tbody>
           {hasRows ? labeledRows : (

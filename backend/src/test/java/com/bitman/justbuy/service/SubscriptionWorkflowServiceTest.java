@@ -3,6 +3,7 @@ package com.bitman.justbuy.service;
 import com.bitman.justbuy.entity.SubscriptionStatus;
 import com.bitman.justbuy.entity.Role;
 import com.bitman.justbuy.entity.User;
+import com.bitman.justbuy.repository.SubscriptionEventRepository;
 import com.bitman.justbuy.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.lenient;
 class SubscriptionWorkflowServiceTest {
 
     @Mock UserRepository userRepository;
+    @Mock SubscriptionEventRepository events;
     @Mock PasswordEncoder passwordEncoder;
 
     SubscriptionService service;
@@ -38,8 +40,7 @@ class SubscriptionWorkflowServiceTest {
     void setUp() {
         ObjectProvider<TelegramNotifier> notifierProvider = mock(ObjectProvider.class);
         lenient().when(notifierProvider.getIfAvailable()).thenReturn(null);
-        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider,
-            org.mockito.Mockito.mock(com.bitman.justbuy.repository.SubscriptionEventRepository.class));
+        service = new SubscriptionService(userRepository, passwordEncoder, notifierProvider, events);
     }
 
     @Test
@@ -108,6 +109,60 @@ class SubscriptionWorkflowServiceTest {
         assertThat(pending)
             .extracting(dto -> dto.email())
             .containsExactly("newest@example.com", "older@example.com");
+    }
+
+    @Test
+    void pendingSortUsesRequestTimeThenNameAndTextIdAndNeverSubstitutesRegistrationTime() {
+        var at = LocalDateTime.of(2026, 12, 16, 9, 30);
+        var missing = pending("가람", "00000000", null);
+        ReflectionTestUtils.setField(missing, "createdAt", at.plusHours(1));
+        var first = pending("가람", "10000000", at);
+        var second = pending("가람", "f0000000", at);
+        var third = pending("하늘", "01000000", at);
+        var renewal = pending("하늘", "20000000", at.plusNanos(1_000));
+        renewal.setSubscriptionEndDate(at.toLocalDate().plusMonths(1));
+        when(userRepository.findBySubscription(SubscriptionStatus.PENDING))
+            .thenReturn(List.of(missing, third, second, first, renewal));
+
+        var result = service.getPendingSubscriptions();
+
+        assertThat(result).extracting(member -> member.id()).containsExactly(
+            renewal.getId(), first.getId(), second.getId(), third.getId(), missing.getId());
+        assertThat(result.getLast().subscriptionRequestedAt()).isNull();
+    }
+
+    @Test
+    void adminUsersKeepRepositoryOrderAndDistinguishCurrentRequestsFromHistory() {
+        var at = LocalDateTime.of(2026, 12, 16, 9, 30);
+        var legacy = pending("가람", "10000000", null);
+        legacy.setSubscription(SubscriptionStatus.PRO);
+        legacy.setSubscriptionApprovedAt(at.plusDays(1));
+        var approved = pending("다온", "20000000", null);
+        approved.setSubscription(SubscriptionStatus.PRO);
+        var current = pending("하늘", "30000000", at);
+        var previous = mock(SubscriptionEventRepository.LastRequest.class);
+        when(previous.getMemberId()).thenReturn(approved.getId());
+        when(previous.getRequestedAt()).thenReturn(at.minusDays(1));
+        when(events.lastRequests()).thenReturn(List.of(previous));
+        when(userRepository.findAll()).thenReturn(List.of(legacy, approved, current));
+
+        var result = service.getAllUsers();
+
+        assertThat(result).extracting(member -> member.id())
+            .containsExactly(legacy.getId(), approved.getId(), current.getId());
+        assertThat(result.get(0).lastSubscriptionRequestedAt()).isNull();
+        assertThat(result.get(1).subscriptionRequestedAt()).isNull();
+        assertThat(result.get(1).lastSubscriptionRequestedAt()).isEqualTo(at.minusDays(1));
+        assertThat(result.get(2).subscriptionRequestedAt()).isEqualTo(at);
+        assertThat(result.get(2).lastSubscriptionRequestedAt()).isEqualTo(at);
+    }
+
+    private static User pending(String name, String idPrefix, LocalDateTime requestedAt) {
+        User user = new User(idPrefix + "@example.invalid", name, "hash");
+        ReflectionTestUtils.setField(user, "id", UUID.fromString(idPrefix + "-0000-4000-8000-000000000000"));
+        user.setSubscription(SubscriptionStatus.PENDING);
+        user.setSubscriptionRequestedAt(requestedAt);
+        return user;
     }
 
     @Test

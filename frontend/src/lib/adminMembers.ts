@@ -66,3 +66,49 @@ export function membershipLabel(user: UserDto) {
     case 'PENDING': return hasSubscriptionHistory(user) ? '재구독 대기' : '신규 대기'
   }
 }
+
+// Spring timestamps without an offset are in Korean time.
+export function kstTimestamp(value: string) {
+  return value.includes('T') && !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(value) ? value + '+09:00' : value
+}
+
+// 입금 대조에는 현재 신청만 사용한다. 승인·반려 후에는 기록된 마지막 신청 시각을 유지한다.
+export function requestDate(user: UserDto) {
+  return user.subscription === 'PENDING' ? user.subscriptionRequestedAt
+    : user.lastSubscriptionRequestedAt ?? user.subscriptionRequestedAt
+}
+
+function requestMillis(user: UserDto) {
+  const value = requestDate(user)
+  if (!value) return null
+  const millis = Date.parse(kstTimestamp(value))
+  return Number.isFinite(millis) ? millis : null
+}
+
+export function newestRequestFirst(a: UserDto, b: UserDto) {
+  const left = requestMillis(a)
+  const right = requestMillis(b)
+  if (left !== right) return left === null ? 1 : right === null ? -1 : right - left
+  // Spring LocalDateTime can include fractions below one millisecond.
+  if (left !== null) {
+    const submillis = (user: UserDto) => Number((requestDate(user)?.match(/[.](\d+)/)?.[1] ?? '').padEnd(9, '0').slice(3, 9))
+    const difference = submillis(b) - submillis(a)
+    if (difference) return difference
+  }
+  return a.name.localeCompare(b.name, 'ko-KR') || a.id.localeCompare(b.id)
+}
+
+export function recentRequests(users: UserDto[]) {
+  return users.filter(user => user.role === 'USER' && requestMillis(user) !== null)
+    .sort(newestRequestFirst).slice(0, 5)
+}
+
+const requestTimeFormat = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+export function requestTimeLabel(user: UserDto) {
+  const millis = requestMillis(user)
+  return millis !== null ? requestTimeFormat.format(millis) : '시각 미기록'
+}

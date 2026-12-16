@@ -402,7 +402,7 @@ describe('admin subscription operations', () => {
     vi.useRealTimers()
   })
 
-  it('prioritizes pending requests then recorded applications by time, except when sorting by expiry', async () => {
+  it('prioritizes recent applications regardless of processing status, except when sorting by expiry', async () => {
     const renewal = pendingMember({ name: '하늘', subscriptionEndDate: '2026-10-18', subscriptionRequestedAt: '2026-10-10T14:33:00Z' })
     const first = member('first', {
       name: '가람', subscription: 'PENDING', subscriptionEndDate: null, subscriptionApprovedAt: null,
@@ -426,7 +426,7 @@ describe('admin subscription operations', () => {
 
     const filters = within(await screen.findByRole('group', { name: '회원 상태' }))
     const emails = () => within(screen.getByRole('table')).getAllByText(/@example\.invalid$/).map(node => node.textContent)
-    expect(emails()).toEqual([renewal.email, first.email, latest.email, older.email, legacy.email])
+    expect(emails()).toEqual([latest.email, renewal.email, first.email, older.email, legacy.email])
     expect(screen.getByText(renewal.email).closest('tr')?.textContent).toMatch(/(?:11|23):33/)
     expect(screen.getByText(latest.email).closest('tr')?.textContent).toMatch(/(?:11|23):49/)
 
@@ -442,16 +442,67 @@ describe('admin subscription operations', () => {
     const next = member('next', {
       subscription: 'PENDING', subscriptionRequestedAt: '2026-10-11T00:00:37', subscriptionEndDate: null,
     })
-    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([request, next])
+    vi.mocked(fetchAllUsers).mockResolvedValue([request, next])
     fireEvent.focus(window)
     await screen.findByText(next.email)
     const table = within(screen.getByRole('table'))
     expect(table.getAllByText(/@example[.]invalid$/)[0].textContent).toBe(next.email)
     fireEvent.click(table.getAllByRole('button', { name: '입금 확인' })[0])
-    const requests = vi.mocked(fetchPendingSubscriptions).mock.calls.length
+    const requests = vi.mocked(fetchAllUsers).mock.calls.length
     fireEvent.focus(window)
-    expect(fetchPendingSubscriptions).toHaveBeenCalledTimes(requests)
+    expect(fetchAllUsers).toHaveBeenCalledTimes(requests)
     expect(approveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('shows recent applications on the dashboard and keeps the original time after confirmation', async () => {
+    const newer = member('newer', { subscriptionRequestedAt: null, lastSubscriptionRequestedAt: '2026-10-10T13:00:00' })
+    const oldest = member('oldest', { subscription: 'PENDING', subscriptionRequestedAt: '2026-09-01T12:00:00' })
+    const staff = member('staff', { role: 'ADMIN', subscriptionRequestedAt: '2026-10-10T16:00:00' })
+    vi.mocked(fetchAllUsers).mockResolvedValue([request, staff, oldest, newer])
+    render(<MemoryRouter initialEntries={['/admin']}><AdminPage /></MemoryRouter>)
+    const panel = within(await screen.findByRole('region', { name: '최근 구독 신청' }))
+    const rows = () => panel.getAllByRole('listitem')
+    expect(rows()).toHaveLength(3)
+    expect(rows()[0].textContent).toContain(newer.name)
+    expect(rows()[1].textContent).toContain(request.name)
+    expect(rows()[2].textContent).toContain(oldest.name)
+    expect(fetchPendingSubscriptions).not.toHaveBeenCalled()
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '입금 확인' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/12:00:00/)).toBeTruthy()
+    const approved = { ...request, subscription: 'PRO' as const, subscriptionRequestedAt: null,
+      subscriptionApprovedAt: '2026-10-10T14:00:00', lastSubscriptionRequestedAt: request.subscriptionRequestedAt }
+    vi.mocked(approveSubscription).mockImplementationOnce(async () => {
+      vi.mocked(fetchAllUsers).mockResolvedValue([oldest, newer, approved])
+      return approved
+    })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByRole('button', { name: '입금 확인 후 승인' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(rows()[1].textContent).toContain(request.name)
+    expect(rows()[1].textContent).toContain('이용 중')
+    expect(panel.getAllByRole('button', { name: '입금 확인' })).toHaveLength(1)
+    expect(screen.getByText(/승인 대기 1건의 신청액/)).toBeTruthy()
+    expect(fetchPendingSubscriptions).toHaveBeenCalledTimes(1)
+    fireEvent.click(panel.getByRole('button', { name: '구독 관리 전체 보기' }))
+    expect((await screen.findByText(request.email)).closest('tr')?.textContent).toContain('12:00:00')
+    expect(screen.getByText(newer.email).closest('tr')?.rowIndex).toBe(1)
+  })
+
+  it.each(['members&focus=pending', 'approvals', 'subscriptions'])('uses the same recent order for %s with partial and precise timestamps', async view => {
+    const earlier = member('가', { subscription: 'PENDING', subscriptionRequestedAt: '2026-10-10T02:00:00.987654Z' })
+    const later = member('하', { subscription: 'PENDING', subscriptionRequestedAt: '2026-10-10T11:00:00.987655' })
+    const missing = member('다', { subscription: 'PENDING', subscriptionRequestedAt: null,
+      lastSubscriptionRequestedAt: '2026-10-10T15:00:00', createdAt: '2026-10-10T18:00:00' })
+    vi.mocked(fetchAllUsers).mockResolvedValue([missing, earlier, later])
+    render(<MemoryRouter initialEntries={['/admin?view=' + view]}><AdminPage /></MemoryRouter>)
+    const table = within(await screen.findByRole('table'))
+    expect(table.getAllByText(/@example[.]invalid$/).map(node => node.textContent)).toEqual([later.email, earlier.email, missing.email])
+    expect(table.getByText(missing.email).closest('tr')?.textContent).toContain('시각 미기록')
+    expect(table.getByText(later.email).closest('tr')?.textContent).toContain('11:00:00')
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'payer' } })
+    expect(table.getAllByText(/@example[.]invalid$/)[0].textContent).toBe(later.email)
   })
 
   it('breaks matching application times by Korean name and then member ID', async () => {
