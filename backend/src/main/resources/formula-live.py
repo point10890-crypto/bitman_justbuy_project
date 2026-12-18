@@ -6,13 +6,22 @@ from pathlib import Path
 from backtest import eight_selector as selector
 
 
-def evaluate(batch):
+def evaluate(batch, technical_evaluator=None):
     dates = set()
     original = []
     checked = 0
+    riemann = []
+    technical_checked = 0
     for row in batch["rows"]:
         candles = row["bars"]
         dates.update(int(bar["date"]) for bar in candles[:-1])
+        if technical_evaluator is not None:
+            technical = technical_evaluator(candles)
+            if technical is not None:
+                technical_checked += 1
+                if riemann_passes_technical(technical):
+                    riemann.append(dict(code=row["code"], name=row["name"], observed_at=row["observed_at"],
+                                        close=candles[-1]["close"], conditions=technical))
         signal = selector.evaluate_eight(candles[-300:], batch["day"])
         if signal["status"] == "data_error":
             continue
@@ -52,9 +61,9 @@ def evaluate(batch):
                 market="UN", environment="real", snapshot_time=batch["finished"],
                 input_count=checked, archive_missing=len(errors),
                 counts=dict(original=len(original), recent=recent_count, common=common_count, selected=len(selected)),
-                rows=selected)
+                rows=selected, riemann=dict(checked=technical_checked, candidates=riemann))
 
 
 if __name__ == "__main__":
     payload = json.loads(Path(sys.argv[1]).read_bytes())
-    Path(sys.argv[2]).write_text(json.dumps(evaluate(payload), ensure_ascii=False, allow_nan=False), encoding="utf8")
+    Path(sys.argv[2]).write_text(json.dumps(evaluate(payload, riemann_technical), ensure_ascii=False, allow_nan=False), encoding="utf8")

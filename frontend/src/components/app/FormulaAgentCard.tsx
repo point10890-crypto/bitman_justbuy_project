@@ -15,6 +15,11 @@ type Screening = {
   archive_missing?: number
   counts: { original: number; recent: number; common: number; selected: number }
   rows: { code: string; name: string; selected: boolean; observed_at?: string; recent: { all: Stats; spaced: Stats }; archive: { all: Stats } }[]
+  riemann?: {
+    checked: number; technical: number; missing: number
+    rows: { code: string; name: string; close: number; strength: number; pbr: number; fiscal_period: string
+      market_cap: number; credit_ratio: number; trade_time: string; conditions: Record<string, boolean> }[]
+  }
 }
 
 type LiveStatus = {
@@ -39,7 +44,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
   const [result, setResult] = useState<Screening | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [mode, setMode] = useState<'live' | 'replay'>('live')
+  const [mode, setMode] = useState<'live' | 'replay' | 'riemann'>('live')
   const [live, setLive] = useState<LiveStatus | null>(null)
   const [liveError, setLiveError] = useState(false)
   const card = useRef<HTMLElement>(null)
@@ -54,7 +59,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
   }, [locked])
 
   useEffect(() => {
-    if (locked || mode !== 'live' || (!visible && !manual)) return
+    if (locked || mode === 'replay' || (!visible && !manual)) return
     let active = true
     let current: AbortController | undefined
     async function refresh() {
@@ -116,7 +121,8 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
     }
   }
 
-  const shown = mode === 'replay' ? result : liveError ? null : live?.result
+  const shown = mode === 'replay' ? result : mode === 'live' && !liveError ? live?.result : null
+  const riemann = mode === 'riemann' && !liveError ? live?.result?.riemann : null
 
   return (
     <section ref={card} id="formula-agent" className="search-rank-card formula-agent-card" aria-labelledby="formula-agent-title" aria-busy={busy}>
@@ -125,9 +131,10 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
       {locked ? <button className="section-endpoint-button" type="button" onClick={onSubscribe}>구독 안내</button> : <>
         <div className="formula-mode" role="group" aria-label="수식 검색 모드">
           <button type="button" aria-pressed={mode === 'live'} onClick={() => { setMode('live'); setManual(true) }}>장중 감시</button>
+          <button type="button" aria-pressed={mode === 'riemann'} onClick={() => { setMode('riemann'); setManual(true) }}>리만가설 우량주</button>
           <button type="button" aria-pressed={mode === 'replay'} onClick={() => setMode('replay')}>저장 자료</button>
         </div>
-        {mode === 'live' && <p role="status">{liveError ? '감시 상태를 불러오지 못했습니다.' : live
+        {mode !== 'replay' && <p role="status">{liveError ? '감시 상태를 불러오지 못했습니다.' : live
           ? `${liveLabels[live.status]} · ${live.universe}종목 범위${live.running ? ' · 조회 중' : ''}`
           : '감시 상태 확인 중'}</p>}
         {mode === 'replay' && <>
@@ -136,6 +143,21 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
           </button>
           {error && <p role="alert">{error}{result ? ' 아래에는 직전 검색 결과를 표시합니다.' : ''}</p>}
         </>}
+      </>}
+      {mode === 'riemann' && !locked && <details>
+        <summary>리만가설 신호 우량주 · 조건식</summary>
+        <p>시가총액 5,000억원 이상 · 당일 MACD 상향돌파 · 체결강도 100~1,000% · 최근 결산 BPS 기준 PBR −10~10배 · 신용잔고율 0~10%</p>
+        <p>종가 2봉 신고가 또는 최근 7봉 중 저가 5봉 신고가 · 전환선 하락 후 상승 반전과 기준선 또는 선행스팬 2 상승</p>
+      </details>}
+      {riemann && !locked && <>
+        <p role="status">기술 판정 {riemann.checked}종목 · 기술 통과 {riemann.technical}종목 · 자료 미확인 {riemann.missing}종목 · 최종 {riemann.rows.length}종목</p>
+        {riemann.rows.length === 0 && <p>검증한 범위에서 최종 후보가 없습니다.</p>}
+        {riemann.rows.map(row => <details key={row.code}>
+          <summary><strong>{row.name}</strong> <small>{row.code}</small><span>{row.close.toLocaleString('ko-KR')}원 · 체결강도 {row.strength}%</span></summary>
+          <p>시가총액 {(row.market_cap / 100_000_000).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}억원 · PBR {row.pbr.toFixed(2)}배 ({row.fiscal_period} 결산) · 신용잔고율 {row.credit_ratio}%</p>
+          <p>체결 {formatConditionAsOf(row.trade_time)}</p>
+          <p>{Object.entries(row.conditions).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key} ${value ? '충족' : '미충족'}`).join(' · ')}</p>
+        </details>)}
       </>}
       {shown && !locked && <>
         <p>{date(shown.day)} · {mode === 'replay' ? '저장 시세' : 'KIS UN 조회'} · 확인 {shown.input_count}종목</p>

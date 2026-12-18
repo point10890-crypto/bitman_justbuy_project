@@ -10,6 +10,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,7 +47,9 @@ public class FormulaLiveMonitor {
     private record Stock(String code, String name) {}
     private record Bar(String date, long open, long high, long low, long close, long volume) {}
     private record Page(List<Bar> bars, Instant fetchedAt) {}
-    private record Observation(String code, String name, Instant observed_at, List<Bar> bars) {}
+    private record Observation(String code, String name,
+            @com.fasterxml.jackson.annotation.JsonFormat(shape = com.fasterxml.jackson.annotation.JsonFormat.Shape.STRING)
+            Instant observed_at, List<Bar> bars) {}
     private record Published(LocalDate day, int expected, Instant oldest, JsonNode result) {}
     public record Status(String status, int universe, boolean running, JsonNode result) {}
 
@@ -60,8 +64,12 @@ public class FormulaLiveMonitor {
         this.python = this.root.resolve(executable);
         this.universeFile = this.root.resolve(universe);
         this.enabled = enabled;
-        try (var stream = new ClassPathResource("formula-live.py").getInputStream()) {
-            this.program = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        this.program = script("formula-riemann.py") + "\n" + script("formula-live.py");
+    }
+
+    private static String script(String name) throws IOException {
+        try (var stream = new ClassPathResource(name).getInputStream()) {
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
         }
     }
 
@@ -122,9 +130,106 @@ public class FormulaLiveMonitor {
         observations.values().removeIf(row -> row.observed_at().isBefore(finish.minus(FRESHNESS).plusSeconds(25)));
         if (observations.isEmpty()) return;
         var result = evaluate(Map.of("day", day.format(DAY), "through", previous.format(DAY),
-            "finished", finish, "rows", observations.values()));
+            "finished", finish.toString(), "rows", observations.values()));
+        verifyRiemann(result.path("riemann"), day);
         var oldest = observations.values().stream().map(Observation::observed_at).min(Comparator.naturalOrder()).orElseThrow();
         published = new Published(day, universe.size(), oldest, result);
+    }
+
+    private void verifyRiemann(JsonNode value, LocalDate day) {
+        if (!(value instanceof com.fasterxml.jackson.databind.node.ObjectNode riemann)) return;
+        var candidates = riemann.remove("candidates");
+        var rows = riemann.putArray("rows");
+        if (candidates == null || !candidates.isArray()) return;
+        riemann.put("technical", candidates.size());
+        int missing = 0;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        for (var candidate : candidates) {
+            var result = verifyCandidate(candidate, day, deadline);
+            if (result == null) missing++;
+            else if (result.path("passed").asBoolean()) rows.add(result);
+        }
+        riemann.put("missing", missing);
+    }
+
+    private JsonNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline) {
+        String code = candidate.path("code").asText();
+        long close = candidate.path("close").asLong();
+        var observed = Instant.parse(candidate.path("observed_at").asText());
+        var now = ZonedDateTime.now(KST);
+        if (!code.matches("[0-9A-Z]{6}") || close <= 0 || !inSession(now)
+            || observed.isBefore(now.toInstant().minusSeconds(120))
+            || deadline - System.nanoTime() <= TimeUnit.SECONDS.toNanos(4)) return null;
+
+        var request = Map.of("FID_COND_MRKT_DIV_CODE", "UN", "FID_INPUT_ISCD", code);
+        var quote = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", request, deadline);
+        if (!"AVAILABLE".equals(quote.status())) return null;
+        var q = quote.body().path("output");
+        if (!code.equals(q.path("stck_shrn_iscd").asText()) || q.path("stck_prpr").asLong() != close
+            || "Y".equals(q.path("temp_stop_yn").asText())) return null;
+        var shares = decimal(q.path("lstn_stcn"));
+        var credit = decimal(q.path("whol_loan_rmnd_rate"));
+        if (shares == null || shares.signum() <= 0 || credit == null) return null;
+        var cap = shares.multiply(BigDecimal.valueOf(close));
+        boolean a = cap.compareTo(BigDecimal.valueOf(500_000_000_000L)) >= 0;
+        boolean t = between(credit, 0, 10);
+        if (!a || !t) return mapper.createObjectNode().put("passed", false);
+
+        var trades = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/quotations/inquire-ccnl", "FHKST01010300", request, deadline);
+        if (!"AVAILABLE".equals(trades.status())) return null;
+        LocalTime tradeTime = null;
+        BigDecimal strength = null;
+        long tradePrice = 0;
+        for (var trade : trades.body().path("output")) {
+            try {
+                var time = LocalTime.parse(trade.path("stck_cntg_hour").asText(), DateTimeFormatter.ofPattern("HHmmss"));
+                var relative = decimal(trade.path("tday_rltv"));
+                var instant = day.atTime(time).atZone(KST).toInstant();
+                if (!instant.isAfter(trades.fetchedAt()) && !instant.isBefore(trades.fetchedAt().minusSeconds(90))
+                    && (tradeTime == null || time.isAfter(tradeTime))) {
+                    tradeTime = time;
+                    strength = relative;
+                    tradePrice = trade.path("stck_prpr").asLong();
+                }
+            } catch (DateTimeException ignored) { /* Unusable trade timestamp. */ }
+        }
+        if (strength == null || tradePrice != close) return null;
+        if (!between(strength, 100, 1000)) return mapper.createObjectNode().put("passed", false);
+
+        var annual = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300",
+            Map.of("FID_DIV_CLS_CODE", "0", "FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", code), deadline);
+        if (!"AVAILABLE".equals(annual.status())) return null;
+        String period = "";
+        BigDecimal bps = null;
+        for (var row : annual.body().path("output")) {
+            String month = row.path("stac_yymm").asText();
+            try {
+                if (YearMonth.parse(month, DateTimeFormatter.ofPattern("uuuuMM")).atEndOfMonth().isBefore(day)
+                    && month.compareTo(period) > 0) {
+                    period = month;
+                    bps = decimal(row.path("bps"));
+                }
+            } catch (DateTimeException ignored) { /* Unusable fiscal period. */ }
+        }
+        if (bps == null || bps.signum() == 0) return null;
+        var pbr = BigDecimal.valueOf(close).divide(bps, MathContext.DECIMAL128);
+        if (!between(pbr, -10, 10)) return mapper.createObjectNode().put("passed", false);
+
+        var output = (com.fasterxml.jackson.databind.node.ObjectNode) candidate.deepCopy();
+        var conditions = (com.fasterxml.jackson.databind.node.ObjectNode) output.path("conditions");
+        for (String key : List.of("A", "G", "S", "T")) conditions.put(key, true);
+        return output.put("passed", true).put("market_cap", cap).put("strength", strength)
+            .put("pbr", pbr).put("fiscal_period", period).put("credit_ratio", credit)
+            .put("trade_time", day.atTime(tradeTime).atZone(KST).toInstant().toString());
+    }
+
+    private static BigDecimal decimal(JsonNode node) {
+        String value = node.asText();
+        return value.matches("[+-]?[0-9]{1,18}(?:\\.[0-9]{1,12})?") ? new BigDecimal(value) : null;
+    }
+
+    private static boolean between(BigDecimal value, long low, long high) {
+        return value.compareTo(BigDecimal.valueOf(low)) >= 0 && value.compareTo(BigDecimal.valueOf(high)) <= 0;
     }
 
     private List<Stock> universe() throws IOException {

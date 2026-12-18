@@ -160,6 +160,7 @@ public class KisApiService {
     private static final Map<String,String> EXPANSION_READS=Map.ofEntries(
         Map.entry(QPATH+"psearch-title","HHKST03900300"), Map.entry(QPATH+"psearch-result","HHKST03900400"),
         Map.entry(QPATH+"intstock-multprice","FHKST11300006"), Map.entry(QPATH+"inquire-price","FHKST01010100"),
+        Map.entry(QPATH+"inquire-ccnl","FHKST01010300"),
         Map.entry(QPATH+"volume-rank","FHPST01710000"),
         Map.entry("/uapi/domestic-stock/v1/ranking/fluctuation","FHPST01700000"),
         Map.entry(QPATH+"inquire-daily-itemchartprice","FHKST03010100"),
