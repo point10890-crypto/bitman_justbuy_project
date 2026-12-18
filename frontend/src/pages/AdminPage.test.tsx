@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom'
 import {
   adminUpdateUser, approveSubscription, fetchAllUsers, fetchPendingSubscriptions,
-  fetchSystemStatus, fetchDartFinancialEvidence, refreshAllAnalysis, rejectSubscription, type UserDto,
+  fetchSystemStatus, fetchDartFinancialEvidence, refreshAllAnalysis, rejectSubscription, type UserDto, type FormulaQualityDay,
 } from '../api/authApi'
 import AdminPage from './AdminPage'
 
@@ -209,6 +209,91 @@ describe('admin analysis refresh recovery', () => {
       expect(within(row).getByText(label)).toBeTruthy()
     }
     expect(screen.getByText('No active run')).toBeTruthy()
+  })
+})
+
+describe('admin formula monitor', () => {
+  const updatedAt = Date.parse('2026-12-18T15:05:00Z') // Already December 19 in Seoul
+  const none = { detected: 0, sent: 0, unknown: 0, missed: 0, pending: 0 }
+  const day: FormulaQualityDay = {
+    day: '2026-12-18', scans: 20, partial: 3, failed: 2, cardChecks: 15, cardFailures: 1,
+    incidents: 2, recoveries: 1, retries: 4, issues: [], eight: none, riemann: none,
+  }
+  const quality = { updatedAt, open: [], stale: false, days: [] }
+  const show = async () => {
+    render(<MemoryRouter initialEntries={['/admin?view=system']}><AdminPage /></MemoryRouter>)
+    return within(await screen.findByRole('region', { name: '수식 감시 개선 기록' }))
+  }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(fetchAllUsers).mockResolvedValue([])
+    vi.mocked(fetchPendingSubscriptions).mockResolvedValue([])
+    vi.spyOn(Date, 'now').mockReturnValue(updatedAt)
+  })
+  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+  it('distinguishes absent reports and unmeasured completion from zero and success', async () => {
+    vi.mocked(fetchSystemStatus).mockResolvedValue({
+      analysisStats: { totalAnalyses: 0, completionRate: null, outcomeCounts: { COMPLETE: 0, PARTIAL: 0, EMPTY: 0, FAILED: 0 } },
+    })
+    const section = await show()
+    expect(section.getByText(/감시 기록을 확인하지 못했습니다/)).toBeTruthy()
+    expect(section.queryByText(/검출 0건/)).toBeNull()
+    expect(screen.getByText('실행 결과 대기')).toBeTruthy()
+    expect(screen.queryByText(/전체 완료율/)).toBeNull()
+  })
+
+  it('waits for the first monitored day without creating a zero report', async () => {
+    vi.mocked(fetchSystemStatus).mockResolvedValue({ formulaQuality: quality })
+    const section = await show()
+    expect(section.getByText(/오늘 장중 기록을 기다리고/)).toBeTruthy()
+    expect(section.queryByText(/검출 0건/)).toBeNull()
+    expect(section.queryByText(/판정 자료 대기/)).toBeNull()
+  })
+
+  it('shows a previous date as history and hides conclusions for failed-only scans', async () => {
+    vi.mocked(fetchSystemStatus).mockResolvedValue({ formulaQuality: { ...quality, stale: true, open: ['scan'],
+      days: [{ ...day, failed: day.scans, partial: 0, cardChecks: 0, cardFailures: 0 }] } })
+    const section = await show()
+    expect(section.getByRole('alert').textContent).toContain('갱신 지연')
+    expect(section.getByText('최근 기록일 · 2026-12-18')).toBeTruthy()
+    expect(section.getByText(/오늘 장중 기록을 기다리고/)).toBeTruthy()
+    expect(section.getAllByText('판정 자료 대기')).toHaveLength(2)
+    expect(section.getByText('카드 점검 기록 대기')).toBeTruthy()
+    expect(section.queryByText(/검출 0건/)).toBeNull()
+  })
+
+  it('ranks recurring issues by affected days rather than one unusually busy scan', async () => {
+    vi.mocked(fetchSystemStatus).mockResolvedValue({ formulaQuality: { ...quality, days: [
+      { ...day, issues: [{ code: 'HISTORY', count: 1 }, { code: 'CHART', count: 100 }] },
+      { ...day, day: '2026-12-17', issues: [{ code: 'HISTORY', count: 1 }] },
+    ] } })
+    const list = (await show()).getByRole('list', { name: '반복 점검 항목' })
+    expect(list.textContent).toContain('최근 기록 2일 중 2일')
+    expect(list.textContent).toContain('일봉 부족')
+    expect(list.textContent).not.toContain('시세 조회 실패')
+  })
+
+  it('shows distinct KST daily counts, trend, unresolved actions and strategy-specific delivery gaps', async () => {
+    vi.mocked(fetchSystemStatus).mockResolvedValue({ formulaQuality: { ...quality, open: ['transport', 'coverage'],
+      days: [{ ...day, day: '2026-12-19', failed: 1,
+        eight: { detected: 6, sent: 2, unknown: 1, missed: 2, pending: 1 },
+        issues: [{ code: 'RIEMANN_BUDGET', count: 3 }, { code: 'MISSED', count: 2 }, { code: 'PRIVATE_TEXT', count: 1 }],
+      }, day] } })
+    const section = await show()
+    expect(section.getByText('오늘 · 2026-12-19')).toBeTruthy()
+    expect(section.getByText(/복구 미확인 2건/)).toBeTruthy()
+    expect(section.getByText(/봇 연결과 전송 제한 확인/)).toBeTruthy()
+    expect(section.getByText(/이전 기록일 2026-12-18 대비 검색 실패율 -5.0%p/)).toBeTruthy()
+    expect(section.getByText(/검출 6건 · 전송 확인 2건/)).toBeTruthy()
+    expect(section.getByText(/미전송 2 · 전송 미확인 1 · 대기 1/)).toBeTruthy()
+    expect(section.getByText(/리만가설 조회 시간 부족/)).toBeTruthy()
+    expect(section.getByText(/기타 감시 문제/)).toBeTruthy()
+    expect(section.queryByText(/PRIVATE_TEXT/)).toBeNull()
+    const history = section.getByText('2026-12-18 · 장애 2건 · 복구 1건')
+    fireEvent.click(history)
+    expect(history.closest('details')?.open).toBe(true)
+    expect(refreshAllAnalysis).not.toHaveBeenCalled()
   })
 })
 

@@ -9,6 +9,7 @@ import {
 } from '../api/authApi'
 import { memberTierOf, subscriptionExpiresAt } from '../lib/memberTier'
 import { authPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
+import { formulaLogin } from '../lib/formulaLink'
 import { ApiError } from '../api/subscriptionGate'
 
 export interface User {
@@ -252,7 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const params = new URLSearchParams(window.location.search)
         window.location.href = path === '/subscribe'
           ? authPath('login', params.has('plan') ? subscriptionPlanFromSearch(window.location.search) : undefined, params.get('renewal') === '1')
-          : '/login'
+          : formulaLogin(window.location) ?? '/login'
       }
     }
     window.addEventListener('auth:unauthorized', onUnauthorized)

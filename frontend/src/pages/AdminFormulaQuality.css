@@ -1,0 +1,46 @@
+.formula-quality {
+  color: #c1ccdb;
+  font-size: 13px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.formula-quality .admin-run-summary,
+.formula-quality-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.formula-quality h3,
+.formula-quality-strategy strong {
+  color: #f8f5ed;
+  font-size: 14px;
+}
+.formula-quality .admin-run-summary,
+.formula-quality h3,
+.formula-quality ul,
+.formula-quality p {
+  margin-block: 10px;
+}
+.formula-quality-strategies {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.formula-quality-strategy {
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid #313e4c;
+  border-radius: 8px;
+}
+.admin-panel .formula-quality .formula-quality-warn,
+.formula-quality li strong {
+  color: #ffcd81;
+}
+.formula-quality li { margin-block: 4px; }
+.formula-quality details { border-top: 1px solid #28313d; }
+.formula-quality summary { cursor: pointer; padding-block: 12px; }

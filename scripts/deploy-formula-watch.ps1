@@ -8,6 +8,7 @@ $source = Join-Path $PSScriptRoot 'formula-watch'
 $files = 'watch.cjs','verify.cjs','watch.test.cjs','verify.test.cjs','package.json','package-lock.json','guard.ps1','guard.test.ps1','install.ps1'
 $files += 'alert-health.cjs','alert-signals.cjs','telegram.cjs','alerts.cjs','alert-fixture.cjs',
     'alert-health.test.cjs','alert-signals.test.cjs','telegram.test.cjs','alerts.test.cjs'
+$files += 'quality.cjs','quality.test.cjs'
 $release = 'formula-' + [guid]::NewGuid().ToString('N')
 $zip = Join-Path $env:TEMP ($release + '.zip')
 $target = "$MiniPcUser@$MiniPcHost"

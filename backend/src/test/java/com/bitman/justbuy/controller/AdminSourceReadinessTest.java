@@ -56,6 +56,22 @@ class AdminSourceReadinessTest {
     }
 
     @Test
+    void duplicateSlotsDoNotInflateCrossModeOverlap() {
+        var pick = new com.bitman.justbuy.dto.StockPick("테스트","028670","6,510","6,750","6,420","주목","",50,
+                "legacy score","MARKET_DATA","NAVER_FINANCE",java.time.Instant.now().toString());
+        var response = new com.bitman.justbuy.dto.AnalysisResponse("BREAKOUT","",List.of(),null,"",List.of(pick,pick),null,
+            java.time.Instant.now().toString(),true,new com.bitman.justbuy.dto.AnalysisResponse.Metadata(1,2,2));
+        when(analysis.getStoredPrecomputed("BREAKOUT")).thenReturn(response);
+        var controller = new AdminController(null,analysis,pipeline,List.of(),kis,null,null,new ConditionRunService());
+        ReflectionTestUtils.setField(controller,"detectedStockQualityService",new com.bitman.justbuy.service.DetectedStockQualityService());
+        assertThat(controller.getDetectedStockQuality().getBody()).containsEntry("publishedSlots",2)
+            .containsEntry("crossModeOverlap",List.of());
+        when(analysis.getStoredPrecomputed("FLOW_LEADER")).thenReturn(response);
+        assertThat(controller.getDetectedStockQuality().getBody()).containsEntry("publishedSlots",4)
+            .containsEntry("crossModeOverlap",List.of(Map.of("stockCode","028670","occurrences",2)));
+    }
+
+    @Test
     void runtimeQueueStatusIsVisibleButUnexpectedPrivateFieldsAreNeverExposed() throws Exception {
         var adapter=mock(KiwoomReadOnlyService.class);
         when(adapter.readiness()).thenReturn(Map.of("source","KIWOOM_REST_MOCK","environment","MOCK","candidateLimit",20,
@@ -161,6 +177,8 @@ class AdminSourceReadinessTest {
         var previous = new ArrayList<>(logs);
         logs.clear();
         try {
+            assertThat(MonitorController.analysisStatistics()).containsEntry("totalAnalyses",0L)
+                .containsEntry("completionRate",null).containsEntry("successRate",null);
             MonitorController.recordAnalysis("COMPLETE", true, 100, 2, 2, 1, null);
             MonitorController.recordAnalysis("PARTIAL", false, 100, 2, 1, 1, "PARTIAL");
             MonitorController.recordAnalysis("EMPTY", false, 100, 2, 2, 0, "EMPTY");

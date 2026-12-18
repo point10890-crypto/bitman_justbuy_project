@@ -2,6 +2,7 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { memberTierOf } from '../../lib/memberTier'
 import { postAuthPath } from '../../lib/subscriptionPlans'
+import { formulaLogin } from '../../lib/formulaLink'
 import type { ReactNode } from 'react'
 
 function LoadingScreen() {
@@ -19,7 +20,7 @@ export default function SubscribedRoute({ children }: { children: ReactNode }) {
   if (isLoading) return <LoadingScreen />
 
   if (!user) {
-    if (location.pathname === '/') return <Navigate to="/landing" replace />
+    if (location.pathname === '/') return <Navigate to={formulaLogin(location) ?? '/landing'} replace />
     return <Navigate to="/login" state={{ message: '로그인이 필요한 서비스입니다.' }} replace />
   }
 

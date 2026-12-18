@@ -86,6 +86,7 @@ function health(previous = {}, { state, report, events = [], invalidResult }, no
   // boot time for Java and a first handoff, then check liveness independently.
   const at = timestamp(state?.at)
   if (!(at <= now && now - at <= minute) || typeof state?.session !== 'boolean' || !state.expected) {
+    delete next.cardMismatchSince
     next.missingSince ??= now
     if (now - next.missingSince >= minute) problem('heartbeat', '감시 오류 · 미니PC 상태 갱신 중단')
     return done()
@@ -102,14 +103,15 @@ function health(previous = {}, { state, report, events = [], invalidResult }, no
   const warming = started >= today + (8 * 60 + 35) * minute && started < today + (9 * 60 + 3) * minute
     && time < '09:05:00'
   const ready = time >= '09:10:00'
+  let validLive = false
 
   if (window && status === 'UNAVAILABLE') {
     problem('scan', '감시 오류 · KIS 실전 UN 또는 수식 실행 환경 미확인')
   } else if ((session || warming) && started >= today && (d.phase === 'FAILED' || d.phase === 'NO_DATA')) {
     const cause = d.phase === 'NO_DATA' ? '유효 시세 없음' : warming ? '장전 준비 실패' : '검색 실패'
     problem('scan', '감시 오류 · ' + cause + scanReason(d))
-  } else if (session && running && d.phase === 'SCANNING' && now - started > 5 * minute) {
-    problem('scan', '감시 오류 · 한 회차 검색이 5분 초과')
+  } else if (session && running && ['SCANNING', 'WARMING'].includes(d.phase) && now - started > 5 * minute) {
+    problem('scan', d.phase === 'WARMING' ? '감시 오류 · 장전 준비가 5분을 넘어 장중 검색 지연' : '감시 오류 · 한 회차 검색이 5분 초과')
   } else if (session && live(status)) {
     const snapshot = timestamp(r?.snapshot_time)
     const oldest = timestamp(r?.oldest_observed_at)
@@ -119,6 +121,7 @@ function health(previous = {}, { state, report, events = [], invalidResult }, no
     if (!valid) {
       problem('scan', '감시 오류 · 실시간 결과 또는 시세 유효시간 검증 실패')
     } else {
+      validLive = true
       const full = status === 'READY' && r.input_count === 421 && r.archive_missing === 0
         && r.riemann.checked === 421 && r.riemann.missing === 0
       restored('scan', snapshot, full ? '두 전략 실시간 검색 재개' : '실시간 검색 재개 · 일부 종목 미확인')
@@ -139,19 +142,29 @@ function health(previous = {}, { state, report, events = [], invalidResult }, no
     lines.push('🛠 보충 조회 요청 · 결과 확인 대기')
   }
 
-  if (!window) return done()
+  if (!window) {
+    delete next.cardMismatchSince
+    return done()
+  }
   const end = timestamp(report?.finished)
   const fresh = end >= today + 9 * 60 * minute && end <= now && now - end <= 6 * minute
+  const pending = fresh && ['WAITING', 'UNAVAILABLE'].includes(report.outcome)
+  // The browser can be one publication behind. Only count a disagreement
+  // after a newer report confirms it, never by repeatedly reading one file.
+  if (validLive && ready && pending) {
+    if (!(next.cardMismatchSince >= today && next.cardMismatchSince <= now)) next.cardMismatchSince = now
+  } else delete next.cardMismatchSince
   const checked = fresh && ['VERIFIED', 'PARTIAL'].includes(report.outcome)
     && ['eight-signal', 'riemann'].includes(report.polled?.mode)
     && [report.checks?.['eight-signal'], report.checks?.riemann, report.polled].every(x => live(x?.status))
   if (fresh && report.outcome === 'FAILED') {
     problem('card', '운영 앱 오류 · 전략 카드 점검 실패' + browserReason(report))
+  } else if (pending && end - next.cardMismatchSince >= 3 * minute) {
+    problem('card', '운영 앱 오류 · 장중 결과가 있으나 카드 확인이 3분 이상 대기 중')
   } else if (session && checked) {
     restored('card', end, '두 전략 카드 표시와 자동 갱신 확인')
     if (Array.isArray(report.errors) && report.errors.length) retried('browserAt', end, '카드 재점검 성공')
-  } else if (session && ready && now - next.since > 3 * minute
-      && (!fresh || !['WAITING', 'UNAVAILABLE'].includes(report.outcome))) {
+  } else if (session && ready && now - next.since > 3 * minute && !pending) {
     problem('card', '운영 앱 오류 · 최근 6분간 장중 카드 점검 기록 미확인')
   }
   return done()

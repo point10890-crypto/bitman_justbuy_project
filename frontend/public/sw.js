@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261218-formula-live-r52'
+const CACHE_NAME = 'bitman-v20261218-formula-quality-r53'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',

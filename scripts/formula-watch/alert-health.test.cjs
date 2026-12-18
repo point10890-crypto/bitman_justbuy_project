@@ -214,3 +214,66 @@ test('a previous-day scan failure does not trigger a new alert at open, but a wa
   assert.match(step(input, beforeOpen), /장전 준비 실패/)
   assert.match(step(frame()), /두 전략 실시간 검색 재개/)
 })
+
+test('a stuck warm-up is reported only after open and clears only on a new validated publication', () => {
+  const step = run()
+  const warm = start - 59 * minute
+  const stuck = at => {
+    const input = frame(at)
+    input.state.session = at >= warm + 4 * minute
+    input.state.expected = { running: true, status: input.state.session ? 'WAITING' : 'CLOSED' }
+    input.state.diagnostics = { phase: 'WARMING', startedAt: iso(warm) }
+    return input
+  }
+  assert.equal(step(stuck(warm), warm), '')
+  const limit = warm + 5 * minute
+  assert.equal(step(stuck(limit), limit), '')
+  assert.match(step(stuck(limit + 1), limit + 1), /감시 오류.*장전 준비.*5분/)
+  assert.equal(step(stuck(limit + minute), limit + minute), '')
+  const finished = stuck(limit + 2 * minute)
+  finished.state.diagnostics.phase = 'WARMED'
+  finished.state.expected.running = false
+  assert.equal(step(finished, limit + 2 * minute), '')
+  assert.match(step(frame()), /복구 확인.*검색 재개/)
+})
+
+test('a new but persistently waiting card cannot mask a healthy live scan', () => {
+  for (const outcome of ['WAITING', 'UNAVAILABLE']) {
+    const step = run()
+    const waiting = offset => {
+      const input = frame(start + offset * minute)
+      input.report = { outcome, finished: iso(start + offset * minute) }
+      return input
+    }
+    const send = offset => step(waiting(offset), start + offset * minute)
+    assert.equal(send(0), '')
+    assert.equal(send(2), '')
+    assert.match(send(4), /운영 앱 오류.*장중 결과/)
+    assert.equal(send(6), '')
+    const incomplete = frame(start + 7 * minute)
+    incomplete.report.polled = null
+    assert.equal(step(incomplete, start + 7 * minute), '')
+    const restored = frame(start + 8 * minute)
+    assert.match(step(restored, start + 8 * minute), /복구 확인.*두 전략 카드/)
+    assert.equal(step(restored, start + 8 * minute), '')
+  }
+})
+
+test('an isolated old waiting card or a matching upstream outage does not trigger a mismatch', () => {
+  const step = run()
+  const input = frame()
+  input.report = { outcome: 'WAITING', finished: iso(start) }
+  assert.equal(step(input), '')
+  const stale = frame(start + 5 * minute)
+  stale.report = input.report
+  assert.equal(step(stale, start + 5 * minute), '')
+  const outage = frame(start + 6 * minute)
+  outage.report = { outcome: 'UNAVAILABLE', finished: iso(start + 6 * minute) }
+  outage.state.expected.status = 'UNAVAILABLE'
+  const message = step(outage, start + 6 * minute)
+  assert.match(message, /감시 오류/)
+  assert.doesNotMatch(message, /운영 앱 오류/)
+  const fresh = frame(start + 7 * minute)
+  fresh.report = { outcome: 'WAITING', finished: iso(start + 7 * minute) }
+  assert.doesNotMatch(step(fresh, start + 7 * minute), /운영 앱 오류/)
+})

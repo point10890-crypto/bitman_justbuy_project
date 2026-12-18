@@ -10,6 +10,7 @@ import {
   newestRequestFirst, recentRequests, requestDate, requestTimeLabel, sameSubscriptionRequest, type AdminFocus,
 } from '../lib/adminMembers'
 import { ApprovalDialog, MemberFilters, MemberOverview, RecentRequests } from './AdminMembership'
+import { AdminFormulaQuality } from './AdminFormulaQuality'
 import {
   approveSubscription,
   adminResetPassword,
@@ -255,6 +256,7 @@ export default function AdminPage() {
   const [memberDataReady, setMemberDataReady] = useState(false)
   const actionLock = useRef(false)
   const requestVersion = useRef(0)
+  const systemVersion = useRef(0)
   const [systemStatus, setSystemStatus] = useState<SystemStatusResponse | null>(null)
   const [financialProbeCode, setFinancialProbeCode] = useState('028670')
   const [financialProbe, setFinancialProbe] = useState<DartFinancialProbe | null>(null)
@@ -302,10 +304,14 @@ export default function AdminPage() {
   const loadSystem = async () => {
     const token = getStoredToken()
     if (!token) return false
+    const version = ++systemVersion.current
     try {
-      setSystemStatus(await fetchSystemStatus(token))
+      const status = await fetchSystemStatus(token)
+      if (systemVersion.current !== version) return false
+      setSystemStatus(status)
       return true
     } catch (error) {
+      if (systemVersion.current !== version) return false
       setSystemStatus({ error: error instanceof Error ? error.message : '시스템 상태 조회 실패' })
       return false
     }
@@ -348,6 +354,20 @@ export default function AdminPage() {
     if (isMemberView(view)) void loadUsers(false).then(ok => {
       if (ok) markRefreshed('회원 및 구독')
     })
+  }, [view])
+
+  useEffect(() => {
+    if (view !== 'system') return
+    const refresh = async () => {
+      if (document.hidden || actionLock.current) return
+      if (await loadSystem()) markRefreshed('시스템 상태')
+    }
+    const timer = window.setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [view])
 
   useEffect(() => {
@@ -962,6 +982,7 @@ export default function AdminPage() {
                 </div>
               ))}
             </div>
+            {systemStatus && <AdminFormulaQuality report={systemStatus.formulaQuality} />}
             <section aria-label="신규 데이터 소스 준비 상태">
               <div className="admin-run-summary">
                 <strong>신규 데이터 소스 준비 상태</strong>
@@ -1040,7 +1061,7 @@ export default function AdminPage() {
             <section aria-label="분석 실행 결과">
               <div className="admin-run-summary">
                 <strong>분석 실행 결과</strong>
-                <span>{systemStatus?.analysisStats && systemStatus.analysisStats.totalAnalyses > 0
+                <span>{systemStatus?.analysisStats && systemStatus.analysisStats.totalAnalyses > 0 && systemStatus.analysisStats.completionRate != null
                   ? `전체 완료율 ${systemStatus.analysisStats.completionRate}%` : '실행 결과 대기'}</span>
               </div>
               {systemStatus?.analysisStats && <p>

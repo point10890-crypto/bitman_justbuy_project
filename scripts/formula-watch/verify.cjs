@@ -3,6 +3,10 @@
 const { isDeepStrictEqual: equal } = require('node:util')
 const SIZE = 421
 const FRESH_MS = 360000
+function strategyUrl(strategy) {
+  check(['eight-signal', 'riemann'].includes(strategy), 'INVALID_STRATEGY')
+  return 'https://bitman-justbuy.pages.dev/?formula=' + strategy + '#formula-agent'
+}
 const labels = {
   WAITING: '장중 시세·수정일봉 확인 대기',
   UNAVAILABLE: 'KIS UN 감시 환경 미확인',
@@ -166,4 +170,5 @@ function verify(mode, payload, dom, expected, now) {
 
 module.exports = verify
 module.exports.verify = verify
+module.exports.strategyUrl = strategyUrl
 Object.assign(module.exports, { SIZE, FRESH_MS, project, verifySelection, instant, dateLabel, dayOf, timeOf, inSession })

@@ -1,4 +1,5 @@
 import type { MemberTier } from './memberTier'
+import { formulaHome } from './formulaLink'
 import type { SubscriptionPlanDto, SubscriptionPlanId } from '../api/authApi'
 
 export const SUBSCRIPTION_PLANS: readonly SubscriptionPlanDto[] = [
@@ -49,7 +50,7 @@ export function postAuthPath(search: string, activeMember: boolean, renewal = fa
     const plan = params.has('plan') ? subscriptionPlanFromSearch(search) : parseSubscriptionPlan(defaultPlan)
     return subscribePath(plan, activeMember || needsRenewal)
   }
-  return activeMember ? '/' : '/subscribe'
+  return activeMember ? formulaHome(search) : '/subscribe'
 }
 
 export function validateSubscriptionPlans(value: unknown): value is SubscriptionPlanDto[] {

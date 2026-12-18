@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { linkedFormula } from '../lib/formulaLink'
 import { useAnalysis, type AnalysisResult } from '../hooks/useAnalysis'
 import { getStoredToken, useAuth } from '../contexts/AuthContext'
 import { useMainConditions } from '../hooks/useMainConditions'
@@ -373,6 +374,7 @@ export default function HomePage() {
 function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
   const [expandedEvidence, setExpandedEvidence] = useState<string | null>(null)
   const navigate = useNavigate()
+  const formula = linkedFormula(useLocation())
   const { user } = useAuth()
   const { result, loading, error, analyze, clear } = useAnalysis({ serverOnly: true })
   const { data: mainConditions, loading: conditionsLoading, error: conditionsError, refetch } = useMainConditions(30_000)
@@ -745,7 +747,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       <div className="agent-condition-grid">
       {displayedSections.map(section => (
         <Fragment key={section.id}>
-        {section.id === 'alerts' && <FormulaAgentCard locked={locked} onSubscribe={() => navigate('/subscribe')} />}
+        {section.id === 'alerts' && <FormulaAgentCard key={formula} initial={formula} locked={locked} onSubscribe={() => navigate('/subscribe')} />}
         <section id={section.id} className={`search-rank-card agent-card-${section.icon}`} aria-labelledby={`${section.id}-title`}>
           <div className="rank-card-title-row">
             <CategoryIcon type={section.icon} />

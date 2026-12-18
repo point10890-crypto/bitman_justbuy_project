@@ -104,7 +104,7 @@ function LocationProbe() {
   const location = useLocation()
   const auth = useContext(FixtureAuthContext)!
   return <>
-    <output data-testid="flow-route">{location.pathname}{location.search}</output>
+    <output data-testid="flow-route">{location.pathname}{location.search}{location.hash}</output>
     <button type="button" onClick={() => void auth.refreshUser()}>샘플 회원 정보 갱신</button>
     <Link to="/supply">샘플 유료 수급 확인</Link>
     <Link to="/my">샘플 계정 페이지</Link>
@@ -114,13 +114,14 @@ function renderFlow(path: string, user: FixtureUser | null = null, renewal = fal
   const url = new URL(path, 'https://fixture.invalid')
   return render(
     <FixtureAuthProvider initialUser={user}>
-      <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search, state: renewal ? { renewal: true } : undefined }]}>
+      <MemoryRouter initialEntries={[{ pathname: url.pathname, search: url.search, hash: url.hash, state: renewal ? { renewal: true } : undefined }]}>
         <LocationProbe />
         <Routes>
           <Route path="/subscribe" element={<SubscribePage />} />
           <Route path="/register" element={<PublicOnlyRoute><RegisterPage /></PublicOnlyRoute>} />
           <Route path="/login" element={<PublicOnlyRoute><LoginPage /></PublicOnlyRoute>} />
-          <Route path="/" element={<div>샘플 앱 홈</div>} />
+          <Route path="/" element={<SubscribedRoute><div>샘플 앱 홈</div></SubscribedRoute>} />
+          <Route path="/landing" element={<div>로그인 전 홈</div>} />
           <Route path="/my" element={<MyPage />} />
           <Route path="/supply" element={<SubscribedRoute><div>샘플 유료 수급 화면</div></SubscribedRoute>} />
         </Routes>
@@ -168,6 +169,31 @@ describe('subscription selection through public auth and renewal pages', () => {
     localStorage.clear()
   })
   afterEach(cleanup)
+
+  it.each([
+    ['riemann', activeMonthlyUser()],
+    ['eight-signal', freeUser({ role: 'ADMIN' })],
+  ] as const)('returns to %s after login using only the live strategy identifier', async (mode, user) => {
+    loginMock.mockResolvedValue(user)
+    renderFlow('/?formula=' + mode + '&next=https://example.invalid/#formula-agent')
+    await waitFor(() => expect(screen.getByTestId('flow-route').textContent).toBe('/login?formula=' + mode))
+    fireEvent.change(screen.getByLabelText('이메일'), { target: { value: 'sample@example.invalid' } })
+    fireEvent.change(screen.getByLabelText('비밀번호'), { target: { value: 'SampleFixture123!' } })
+    fireEvent.click(screen.getByRole('button', { name: '로그인' }))
+    expect(await screen.findByText('샘플 앱 홈')).toBeTruthy()
+    expect(screen.getByTestId('flow-route').textContent).toBe('/?formula=' + mode + '#formula-agent')
+  })
+
+  it.each(['/?formula=replay#formula-agent', '/?formula=riemann', '/?formula=riemann&formula=eight-signal#formula-agent'])(
+    'preserves guest routing for unrelated or ambiguous links %s', async path => {
+      renderFlow(path)
+      expect(await screen.findByText('로그인 전 홈')).toBeTruthy()
+    })
+
+  it('keeps subscription renewal ahead of a formula link for expired members', async () => {
+    renderFlow('/login?formula=riemann', expiredUser())
+    await waitFor(() => expect(screen.getByTestId('flow-route').textContent).toMatch(/^\/subscribe\?.*renewal=1/))
+  })
 
   it('shows a guest the six-month price and preserves the plan through registration', async () => {
     renderFlow('/subscribe?plan=SIX_MONTHS')

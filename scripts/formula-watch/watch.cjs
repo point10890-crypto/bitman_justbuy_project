@@ -4,7 +4,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: pause } = require('node:timers/promises')
-const { verify } = require('./verify.cjs')
+const { verify, strategyUrl } = require('./verify.cjs')
 const root = path.dirname(__dirname)
 const inbox = path.join(root, 'inbox')
 const reports = path.join(root, 'reports')
@@ -105,17 +105,21 @@ async function checkPage(browser, job) {
   }
   const [auth, html] = await Promise.all([
     page.waitForResponse(r => r.url() === me && r.request().method() === 'GET', { timeout: 15000 }),
-    page.goto(ui + '/#formula-agent', { waitUntil: 'domcontentloaded', timeout: 15000 }),
+    page.goto(strategyUrl(job.poll), { waitUntil: 'domcontentloaded', timeout: 15000 }),
   ])
   if (!html?.ok() || new URL(page.url()).origin !== ui) fail('PAGES_LOAD')
   if (auth.status() !== 200) fail('AUTH_HTTP_' + auth.status())
   if ((await auth.json()).name !== 'Formula Probe') fail('UNEXPECTED_SESSION')
   await card.waitFor({ state: 'visible' })
+  // Test the same Telegram link before a manual click can hide wrong routing.
+  const active = card.locator('button[aria-pressed=true] code')
+  if ((await active.innerText()).trim() !== 'GET /api/analysis/formula-agent/' + job.poll) fail('CARD_DEEP_LINK')
+  await card.getByRole('status').filter({ hasText: '421종목 범위' }).first().waitFor({ state: 'visible' })
   for (const mode of strategies) checks[mode] = await capture(mode)
   if (job.poll === 'riemann') checks.riemann = await capture('riemann')
   // Observe the application's own timer, not a test-triggered refresh.
   const polled = await capture(job.poll, true)
-  return { checks, polled: { mode: job.poll, ...polled } }
+  return { checks, linked: job.poll, polled: { mode: job.poll, ...polled } }
 }
 
 async function runAttempt(job, index) {

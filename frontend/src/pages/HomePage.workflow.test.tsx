@@ -44,6 +44,33 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+it.each(['riemann', 'eight-signal'])('opens the linked live strategy %s directly and lets a failed lookup retry immediately', async mode => {
+  const fetch = vi.fn().mockRejectedValueOnce(Error('offline'))
+    .mockResolvedValueOnce(Response.json({ result: null, status: 'WAITING', universe: 421, running: true }))
+  vi.stubGlobal('fetch', fetch)
+  render(<MemoryRouter initialEntries={['/?formula=' + mode + '#formula-agent']}><HomePage /></MemoryRouter>)
+  const card = within(screen.getByRole('region', { name: '수식 에이전트 검색' }))
+  expect(await card.findByText('감시 상태를 불러오지 못했습니다.')).toBeTruthy()
+  const selected = card.getByRole('button', { pressed: true })
+  expect(selected.textContent).toContain('GET /api/analysis/formula-agent/' + mode)
+  fireEvent.click(selected)
+  expect(await card.findByText(/장중 시세·수정일봉 확인 대기/)).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch.mock.calls.every(([url]) => url.endsWith('/formula-agent/' + mode))).toBe(true)
+})
+
+it('never activates a replay or grants access based on the URL', () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const view = render(<MemoryRouter initialEntries={['/?formula=replay#formula-agent']}><HomePage /></MemoryRouter>)
+  expect(within(screen.getByRole('region', { name: '수식 에이전트 검색' })).getByRole('button', { pressed: true }).textContent).toContain('GET /api/analysis/formula-agent/eight-signal')
+  view.unmount()
+  subscription = 'free'
+  render(<MemoryRouter initialEntries={['/?formula=riemann#formula-agent']}><HomePage /></MemoryRouter>)
+  expect(within(screen.getByRole('region', { name: '수식 에이전트 검색' })).getByRole('button', { name: '구독 안내' })).toBeTruthy()
+  expect(fetch).not.toHaveBeenCalled()
+})
+
 it('only shows the mobile upgrade shortcut after the inline offer has scrolled away', () => {
   subscription = 'free'
   let observe!: (visible: boolean, bottom: number) => void

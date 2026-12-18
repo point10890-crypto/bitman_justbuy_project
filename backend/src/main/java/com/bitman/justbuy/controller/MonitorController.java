@@ -119,7 +119,7 @@ public class MonitorController {
             counts.computeIfPresent(outcome, (key, count) -> count + 1);
         }
         long total = snapshot.size();
-        long completionRate = total > 0 ? Math.round((double) counts.get("COMPLETE") / total * 100) : 100;
+        Long completionRate = total > 0 ? Math.round((double) counts.get("COMPLETE") / total * 100) : null;
         double avgMs = snapshot.stream()
             .filter(entry -> "COMPLETE".equals(entry.get("outcome")) && entry.get("durationMs") instanceof Number)
             .mapToLong(entry -> ((Number) entry.get("durationMs")).longValue()).average().orElse(0);
@@ -212,8 +212,8 @@ public class MonitorController {
         } catch (Exception e) {
             Map<String, Object> stats = new LinkedHashMap<>();
             stats.put("totalAnalyses", 0);
-            stats.put("successRate", 100);
-            stats.put("completionRate", 100);
+            stats.put("successRate", null);
+            stats.put("completionRate", null);
             stats.put("outcomeCounts", Map.of("COMPLETE", 0L, "PARTIAL", 0L, "EMPTY", 0L, "FAILED", 0L));
             stats.put("avgDurationMs", 0);
             result.put("stats", stats);

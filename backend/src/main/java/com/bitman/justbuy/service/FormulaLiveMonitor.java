@@ -46,6 +46,8 @@ public class FormulaLiveMonitor {
     private final AtomicBoolean running = new AtomicBoolean();
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Map<String, List<Bar>> histories = new HashMap<>();
+    private final Deque<Stock> warmRetries = new ArrayDeque<>();
+    private final Set<String> pendingRiemann = new LinkedHashSet<>();
     private final Map<String, Observation> observations = new LinkedHashMap<>();
     private final Set<String> attempted = new HashSet<>();
     private final Map<String, String> unavailable = new TreeMap<>();
@@ -181,6 +183,8 @@ public class FormulaLiveMonitor {
             warmCursor = 0;
             cursor = 0;
             histories.clear();
+            warmRetries.clear();
+            pendingRiemann.clear();
             observations.clear();
             attempted.clear();
             unavailable.clear();
@@ -192,15 +196,28 @@ public class FormulaLiveMonitor {
         if (warming(now)) {
             // Only completed, adjusted UN history. No current prices, attempts or signals
             // are published here. Revalidate overlapping bars on the first live read.
-            int start = warmCursor;
-            while (warmCursor < universe.size() && deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4)
-                    && warming(now())) {
-                var stock = universe.get(warmCursor++);
+            // Finish the entire first pass before spending a later scheduled slot on
+            // failed histories. Dequeue each failure at most once per trading day.
+            boolean retry = warmCursor == universe.size();
+            int cached = histories.size();
+            while (deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4) && warming(now())) {
+                Stock stock;
+                if (retry) {
+                    if (warmRetries.isEmpty() || cycle.retried.size() >= MAX_RETRIES_PER_CYCLE) break;
+                    stock = warmRetries.removeFirst();
+                    cycle.retried.add(stock.code()); // Also prevent a second provider retry on this code.
+                } else {
+                    if (warmCursor == universe.size()) break;
+                    stock = universe.get(warmCursor++);
+                }
                 var page = page(stock.code(), previous, deadline, cycle);
                 if (page == null || page.bars().isEmpty() || !previous.format(DAY).equals(page.bars().getFirst().date())
-                        || history(stock.code(), page.bars(), deadline, cycle) == null) cycle.record("WARMUP_HISTORY");
+                        || history(stock.code(), page.bars(), deadline, cycle) == null) {
+                    if (!retry) warmRetries.addLast(stock);
+                } else if (retry) cycle.recovered++;
             }
-            if (start != warmCursor) log.info("Formula UN history through={} visited={} cached={}", previous, warmCursor, histories.size());
+            if (warmCursor > histories.size()) cycle.failures.put("WARMUP_HISTORY", warmCursor - histories.size());
+            if (cached != histories.size()) log.info("Formula UN history through={} visited={} cached={}", previous, warmCursor, histories.size());
             return "WARMED";
         }
         for (int visited = 0; visited < universe.size()
@@ -250,8 +267,22 @@ public class FormulaLiveMonitor {
         private final Map<String, Integer> failures = new TreeMap<>();
         private int recovered;
         private String stage = "UNIVERSE";
+        private boolean verificationBudgetSpent;
 
         void record(String reason) { failures.merge(reason, 1, Integer::sum); }
+
+        ObjectNode unverified(String reason) {
+            record(reason);
+            return null;
+        }
+
+        ObjectNode unverified(String reason, KisApiService.ReadOnlySnapshot response) {
+            if ("BUDGET_EXCEEDED".equals(response.status())) {
+                verificationBudgetSpent = true;
+                return unverified("RIEMANN_BUDGET");
+            }
+            return unverified(reason);
+        }
 
         KisApiService.ReadOnlySnapshot read(String path, String tr, Map<String, String> params, long deadline) {
             var response = fetch(path, tr, params, deadline);
@@ -282,16 +313,34 @@ public class FormulaLiveMonitor {
         var rows = riemann.putArray("rows");
         if (candidates == null || !candidates.isArray()) return;
         riemann.put("technical", candidates.size());
-        var missing = new ArrayList<String>();
-        var verified = new LinkedHashMap<String, ObjectNode>();
+        var eligible = new LinkedHashSet<String>();
+        for (var candidate : candidates) eligible.add(candidate.path("code").asText());
+        // Previously unvisited candidates go first only if today's fresh evaluation
+        // still qualifies them. Neither prices nor decisions survive across scans.
+        pendingRiemann.retainAll(eligible);
+        pendingRiemann.addAll(eligible);
+        int missing = 0;
+        var verified = new HashMap<String, ObjectNode>();
         var recheck = new ArrayList<Observation>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        for (var candidate : candidates) {
-            String code = candidate.path("code").asText();
-            var result = verifyCandidate(candidate, day, deadline, recheck, cycle);
-            if (result == null) missing.add(code);
+        String interruptedCode = null;
+        var queue = pendingRiemann.iterator();
+        while (queue.hasNext() && !cycle.verificationBudgetSpent
+                && KisRestThrottle.remaining(deadline) > TimeUnit.SECONDS.toNanos(4)) {
+            String code = queue.next();
+            queue.remove();
+            var result = verifyCandidate(code, day, deadline, recheck, cycle);
+            if (cycle.verificationBudgetSpent) interruptedCode = code;
+            if (result == null) missing++;
             else if (result.path("passed").asBoolean()) verified.put(code, result);
         }
+        if (!pendingRiemann.isEmpty()) {
+            missing += pendingRiemann.size();
+            cycle.failures.merge("RIEMANN_BUDGET", pendingRiemann.size(), Integer::sum);
+        }
+        // A timeout during the final candidate also needs priority on the next scan.
+        // Count it only once, after the candidates which have not had a turn at all.
+        if (interruptedCode != null) pendingRiemann.add(interruptedCode);
         if (!recheck.isEmpty()) {
             JsonNode updated = mapper.createObjectNode();
             try {
@@ -300,52 +349,51 @@ public class FormulaLiveMonitor {
                 cycle.record("TECHNICAL_RECHECK");
                 log.warn("Formula UN technical recheck unavailable ({})", failure.getClass().getSimpleName());
             }
-            for (var entry : verified.entrySet()) {
-                var latest = updated.path(entry.getKey());
+            // Preserve the evaluator's display order even when priority rotated.
+            for (String code : eligible) {
+                var row = verified.get(code);
+                if (row == null) continue;
+                var latest = updated.path(code);
                 if (!latest.path("passed").isBoolean() || !(latest.path("conditions") instanceof ObjectNode checks)) {
-                    missing.add(entry.getKey());
+                    cycle.record("RIEMANN_RECHECK");
+                    missing++;
                 } else if (latest.path("passed").asBoolean()) {
                     for (String key : List.of("A", "G", "S", "T")) checks.put(key, true);
-                    entry.getValue().set("conditions", checks);
-                    rows.add(entry.getValue());
+                    row.set("conditions", checks);
+                    rows.add(row);
                 }
             }
         }
-        if (!missing.isEmpty()) {
-            cycle.failures.put("RIEMANN_UNVERIFIED", missing.size());
-            log.info("Formula UN riemann unverified={}", missing);
-        }
-        riemann.put("missing", missing.size());
+        if (missing > 0) cycle.failures.put("RIEMANN_UNVERIFIED", missing);
+        riemann.put("missing", missing);
     }
 
-    private ObjectNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline, List<Observation> recheck, Cycle cycle) {
-        String code = candidate.path("code").asText();
+    private ObjectNode verifyCandidate(String code, LocalDate day, long deadline, List<Observation> recheck, Cycle cycle) {
         var original = observations.get(code);
         var now = now();
         if (original == null || !inSession(now) || !day.equals(now.toLocalDate())
-            || original.observed_at().isBefore(now.toInstant().minus(FRESHNESS))
-            || deadline - System.nanoTime() <= TimeUnit.SECONDS.toNanos(4)) return null;
+            || original.observed_at().isBefore(now.toInstant().minus(FRESHNESS))) return cycle.unverified("RIEMANN_STALE");
 
         var request = Map.of("FID_COND_MRKT_DIV_CODE", "UN", "FID_INPUT_ISCD", code);
         var quote = cycle.read("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", request, deadline);
         if (!"AVAILABLE".equals(quote.status()) || quote.fetchedAt() == null
-            || quote.fetchedAt().isBefore(original.observed_at())) return null;
+            || quote.fetchedAt().isBefore(original.observed_at())) return cycle.unverified("RIEMANN_QUOTE", quote);
         var q = quote.body().path("output");
         if (!code.equals(q.path("stck_shrn_iscd").asText())
-            || "Y".equals(q.path("temp_stop_yn").asText())) return null;
+            || "Y".equals(q.path("temp_stop_yn").asText())) return cycle.unverified("RIEMANN_QUOTE");
         var bar = refreshedBar(original.bars().getLast(), q);
-        if (bar == null) return null;
+        if (bar == null) return cycle.unverified("RIEMANN_QUOTE");
         long close = bar.close();
         var shares = decimal(q.path("lstn_stcn"));
         var credit = decimal(q.path("whol_loan_rmnd_rate"));
-        if (shares == null || shares.signum() <= 0 || credit == null) return null;
+        if (shares == null || shares.signum() <= 0 || credit == null) return cycle.unverified("RIEMANN_QUOTE");
         var cap = shares.multiply(BigDecimal.valueOf(close));
         boolean a = cap.compareTo(BigDecimal.valueOf(500_000_000_000L)) >= 0;
         boolean t = between(credit, 0, 10);
         if (!a || !t) return mapper.createObjectNode().put("passed", false);
 
         var trades = cycle.read("/uapi/domestic-stock/v1/quotations/inquire-ccnl", "FHKST01010300", request, deadline);
-        if (!"AVAILABLE".equals(trades.status())) return null;
+        if (!"AVAILABLE".equals(trades.status())) return cycle.unverified("RIEMANN_TRADE", trades);
         LocalTime tradeTime = null;
         BigDecimal strength = null;
         long tradePrice = 0;
@@ -362,12 +410,13 @@ public class FormulaLiveMonitor {
                 }
             } catch (DateTimeException ignored) { /* Unusable trade timestamp. */ }
         }
-        if (strength == null || tradePrice != close) return null;
+        if (strength == null) return cycle.unverified("RIEMANN_TRADE");
+        if (tradePrice != close) return cycle.unverified("RIEMANN_PRICE_MISMATCH");
         if (!between(strength, 100, 1000)) return mapper.createObjectNode().put("passed", false);
 
         var annual = cycle.read("/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300",
             Map.of("FID_DIV_CLS_CODE", "0", "FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", code), deadline);
-        if (!"AVAILABLE".equals(annual.status())) return null;
+        if (!"AVAILABLE".equals(annual.status())) return cycle.unverified("RIEMANN_BPS", annual);
         String period = "";
         BigDecimal bps = null;
         for (var row : annual.body().path("output")) {
@@ -380,7 +429,7 @@ public class FormulaLiveMonitor {
                 }
             } catch (DateTimeException ignored) { /* Unusable fiscal period. */ }
         }
-        if (bps == null || bps.signum() == 0) return null;
+        if (bps == null || bps.signum() == 0) return cycle.unverified("RIEMANN_BPS");
         var pbr = BigDecimal.valueOf(close).divide(bps, MathContext.DECIMAL128);
         if (!between(pbr, -10, 10)) return mapper.createObjectNode().put("passed", false);
 

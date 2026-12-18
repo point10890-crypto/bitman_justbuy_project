@@ -5,6 +5,7 @@ import { PWAInstallPrompt } from '../components/app/PWAInstallPrompt'
 import { useAuth } from '../contexts/AuthContext'
 import { authPath, formatWon, getSubscriptionPlan, accountEntryPath, subscriptionPlanFromSearch } from '../lib/subscriptionPlans'
 import { memberTierOf } from '../lib/memberTier'
+import { formulaHome } from '../lib/formulaLink'
 
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
 
@@ -26,7 +27,7 @@ export default function LoginPage() {
 
     const tier = memberTierOf(user)
     const expired = tier === 'EXPIRED'
-    navigate(user.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, renewal || expired, user.subscriptionPlan), {
+    navigate(user.role === 'ADMIN' ? formulaHome(location.search) : accountEntryPath(location.search, tier, renewal || expired, user.subscriptionPlan), {
       replace: true,
       state: expired
         ? { message: '이용권이 만료되었습니다. 구독을 연장해 주세요.', renewal: true }
@@ -59,7 +60,7 @@ export default function LoginPage() {
       const loggedInUser = await login(email.trim().toLowerCase(), password, rememberMe)
       const tier = memberTierOf(loggedInUser)
       const expired = tier === 'EXPIRED'
-      navigate(loggedInUser.role === 'ADMIN' ? '/' : accountEntryPath(location.search, tier, renewal || expired, loggedInUser.subscriptionPlan), {
+      navigate(loggedInUser.role === 'ADMIN' ? formulaHome(location.search) : accountEntryPath(location.search, tier, renewal || expired, loggedInUser.subscriptionPlan), {
           replace: true,
           state: expired
             ? { message: '이용권이 만료되었습니다. 구독을 연장해 주세요.', renewal: true }

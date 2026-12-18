@@ -10,6 +10,7 @@ import com.bitman.justbuy.service.AnalysisService;
 import com.bitman.justbuy.service.BackupService;
 import com.bitman.justbuy.service.ConditionSearchPipeline;
 import com.bitman.justbuy.service.DeepSeekEndpointService;
+import com.bitman.justbuy.service.FormulaQualityService;
 import com.bitman.justbuy.service.KisApiService;
 import com.bitman.justbuy.service.KiwoomReadOnlyService;
 import com.bitman.justbuy.service.PrecomputeScheduler;
@@ -70,6 +71,9 @@ public class AdminController {
 
     @Autowired(required=false)
     private com.bitman.justbuy.service.AnalysisEvidenceJournalService analysisEvidenceJournalService;
+
+    @Autowired(required=false)
+    private FormulaQualityService formulaQualityService;
 
     @Autowired(required=false)
     private com.bitman.justbuy.service.DartApiService dartFinancialSource;
@@ -234,6 +238,9 @@ public class AdminController {
 
         // Configuration presence only. Never probe providers or return credential values.
         result.put("dataSources", dataSourceReadiness());
+        if (formulaQualityService != null) {
+            formulaQualityService.read().ifPresent(report -> result.put("formulaQuality", report));
+        }
         if(detectedStockQualityService!=null)result.put("detectedStockQuality",detectedStockQuality());
         if(analysisEvidenceJournalService!=null)result.put("evidenceJournal",analysisEvidenceJournalService.status());
         if(kiwoomReadOnlyService!=null){
@@ -268,7 +275,7 @@ public class AdminController {
         // 응답 시간
         result.put("responseTime", System.currentTimeMillis() - startMs);
 
-        return ResponseEntity.ok(result);
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(result);
     }
 
     /** Evaluate saved results without new provider or AI requests and without exposing user queries. */
@@ -296,7 +303,9 @@ public class AdminController {
             catch(RuntimeException ignored){modes.add(detectedStockQualityService.evaluate(mode,null));}
         }
         var occurrences=new LinkedHashMap<String,Integer>();
-        modes.forEach(m->m.stocks().forEach(s->{if(s.stockCode()!=null)occurrences.merge(s.stockCode(),1,Integer::sum);}));
+        modes.forEach(mode -> mode.stocks().stream().map(stock -> stock.stockCode())
+            .filter(code -> code != null && !code.isBlank()).distinct()
+            .forEach(code -> occurrences.merge(code, 1, Integer::sum)));
         int slots=modes.stream().mapToInt(m->m.stocks().size()).sum();
         var overlaps=occurrences.entrySet().stream().filter(e->e.getValue()>1)
             .map(e->Map.of("stockCode",e.getKey(),"occurrences",e.getValue())).toList();

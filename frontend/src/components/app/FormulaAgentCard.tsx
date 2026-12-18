@@ -3,6 +3,7 @@ import { API_BASE } from '../../api/config'
 import { failWithApiError } from '../../api/subscriptionGate'
 import { getStoredToken } from '../../contexts/AuthContext'
 import { formatConditionAsOf } from '../../lib/conditionPresentation'
+import type { LiveFormula } from '../../lib/formulaLink'
 
 type Stats = { n: number; wins: number; rate: number; avg: number }
 type Screening = {
@@ -80,18 +81,19 @@ function LiveCoverage({ live }: { live: LiveResponse['data'] }) {
   </>
 }
 
-export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onSubscribe: () => void }) {
+export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boolean; onSubscribe: () => void; initial?: LiveFormula }) {
   const [result, setResult] = useState<Screening | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [strategy, setStrategy] = useState<Strategy>(strategies[0])
+  const [strategy, setStrategy] = useState<Strategy>(initial === 'riemann' ? strategies[1] : strategies[0])
   const mode = strategy.id
   const [liveResponse, setLive] = useState<LiveResponse | null>(null)
   const live = liveResponse?.mode === mode ? liveResponse.data : null
   const [liveError, setLiveError] = useState(false)
   const card = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(false)
-  const [manual, setManual] = useState(false)
+  const [refreshRequest, setRefreshRequest] = useState(initial ? 1 : 0)
+  const shouldPoll = visible || refreshRequest > 0
 
   useEffect(() => {
     if (locked || !card.current || typeof IntersectionObserver === 'undefined') return
@@ -101,7 +103,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
   }, [locked])
 
   useEffect(() => {
-    if (locked || mode === 'replay' || (!visible && !manual)) return
+    if (locked || mode === 'replay' || !shouldPoll) return
     let active = true
     let current: AbortController | undefined
     async function refresh() {
@@ -141,7 +143,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [locked, mode, strategy.path, visible, manual])
+  }, [locked, mode, strategy.path, shouldPoll, refreshRequest])
 
   async function search() {
     if (locked) {
@@ -183,7 +185,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
             <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => {
               if (item.id !== mode) setLive(null)
               setStrategy(item)
-              setManual(true)
+              setRefreshRequest(previous => previous + 1)
               setLiveError(false)
             }}>
               <strong>{item.label}</strong>

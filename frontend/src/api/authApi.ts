@@ -66,8 +66,38 @@ export interface SystemAnalysisLog {
 
 export interface SystemAnalysisStats {
   totalAnalyses: number
-  completionRate: number
+  completionRate: number | null
   outcomeCounts: Record<AnalysisPublicationOutcome, number>
+}
+
+export interface FormulaDeliveryStats {
+  detected: number
+  sent: number
+  unknown: number
+  missed: number
+  pending: number
+}
+
+export interface FormulaQualityDay {
+  day: string
+  scans: number
+  partial: number
+  failed: number
+  cardChecks: number
+  cardFailures: number
+  incidents: number
+  recoveries: number
+  retries: number
+  eight: FormulaDeliveryStats
+  riemann: FormulaDeliveryStats
+  issues: { code: string; count: number }[]
+}
+
+export interface FormulaQuality {
+  updatedAt: number
+  stale: boolean
+  open: string[]
+  days: FormulaQualityDay[]
 }
 
 export interface ConditionRunSummary {
@@ -98,6 +128,7 @@ export interface SystemStatusResponse {
   kisAvailable?: boolean
   dataSources?: SystemDataSourceStatus[]
   analysisStats?: SystemAnalysisStats
+  formulaQuality?: FormulaQuality
   recentAnalyses?: SystemAnalysisLog[]
   schedulerEnabled?: boolean
   conditionRuns?: ConditionRunSummary[]

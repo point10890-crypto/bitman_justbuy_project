@@ -134,6 +134,7 @@ class FormulaLiveMonitorTest {
             assertThat(monitor.diagnostics().retried()).isEqualTo(1);
             assertThat(monitor.diagnostics().recovered()).isZero();
             assertThat(monitor.diagnostics().failures()).containsEntry("CHART", 1).containsEntry("RIEMANN_UNVERIFIED", 1);
+            assertThat(monitor.diagnostics().failures()).containsEntry("RIEMANN_TRADE", 1);
             assertThat(monitor.requestRecovery()).isFalse();
             assertThat(monitor.status().status()).isEqualTo("PARTIAL");
             assertThat(monitor.status().result().path("input_count").asInt()).isEqualTo(420);
@@ -142,6 +143,148 @@ class FormulaLiveMonitorTest {
             monitor.time = OPEN.plusMinutes(9);
             assertThat(monitor.status().status()).isEqualTo("WAITING");
             assertThat(monitor.status().result()).isNull();
+        } finally {
+            monitor.stop();
+        }
+    }
+
+    @Test
+    void warmupRetriesOnlyUncachedCodesOnceInLaterSlotsWithinTheRetryBudget(@TempDir Path root) throws Exception {
+        createInputs(root);
+        var kis = mock(KisApiService.class);
+        when(kis.isAvailable()).thenReturn(true);
+        var monitor = new FormulaLiveMonitor(kis, mapper, root.toString(), "test-python", "universe.json", true) {
+            ZonedDateTime time = OPEN.minusMinutes(30);
+            @Override ZonedDateTime now() { return time; }
+        };
+        var reads = new TreeMap<String, Integer>();
+        var pages = new HashMap<String, JsonNode>();
+        when(kis.fetchVerifiedReadOnly(anyString(), anyString(), anyMap(), anyLong())).thenAnswer(call -> {
+            Map<String, String> params = call.getArgument(2);
+            String code = params.get("FID_INPUT_ISCD");
+            reads.merge(code, 1, Integer::sum);
+            var body = mapper.createObjectNode();
+            if (monitor.time.equals(OPEN.minusMinutes(30)) && Integer.parseInt(code) <= 14)
+                return new KisApiService.ReadOnlySnapshot("TOKEN_UNAVAILABLE", monitor.time.toInstant(), body);
+            if (code.equals("000001"))
+                return new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", monitor.time.toInstant(), body);
+            body.putObject("output1").put("stck_shrn_iscd", code);
+            body.set("output2", pages.computeIfAbsent(params.get("FID_INPUT_DATE_2"), this::chart));
+            return new KisApiService.ReadOnlySnapshot("AVAILABLE", monitor.time.toInstant(), body);
+        });
+        try {
+            monitor.scan();
+            assertThat(reads).hasSize(421).containsEntry("000001", 1).containsEntry("000421", 8);
+            assertThat(monitor.diagnostics().observed()).isEqualTo(407);
+            assertThat(monitor.diagnostics().failures()).containsEntry("WARMUP_HISTORY", 14);
+            reads.clear();
+            monitor.time = monitor.time.plusMinutes(2);
+            monitor.scan();
+            assertThat(reads).hasSize(12).containsEntry("000001", 1).containsEntry("000012", 8);
+            assertThat(monitor.diagnostics().retried()).isEqualTo(12);
+            assertThat(monitor.diagnostics().recovered()).isEqualTo(11);
+            assertThat(monitor.diagnostics().failures()).containsEntry("WARMUP_HISTORY", 3);
+            reads.clear();
+            monitor.time = monitor.time.plusMinutes(2);
+            monitor.scan();
+            assertThat(reads).containsOnlyKeys("000013", "000014");
+            reads.clear();
+            monitor.time = monitor.time.plusMinutes(2);
+            monitor.scan();
+            assertThat(reads).isEmpty();
+            assertThat(monitor.diagnostics().observed()).isEqualTo(420);
+            assertThat(monitor.diagnostics().failures()).containsOnlyKeys("WARMUP_HISTORY").containsEntry("WARMUP_HISTORY", 1);
+            assertThat(monitor.status().result()).isNull();
+        } finally {
+            monitor.stop();
+        }
+    }
+
+    @Test
+    void rotatesDeferredCandidatesWithoutReplayingWithdrawnOnesOrChangingPublicationOrder(@TempDir Path root) throws Exception {
+        createInputs(root);
+        var kis = mock(KisApiService.class);
+        when(kis.isAvailable()).thenReturn(true);
+        var codes = List.of("000001", "000002", "000003", "000004");
+        var quotes = new ArrayList<String>();
+        var pages = new HashMap<String, JsonNode>();
+        var monitor = new FormulaLiveMonitor(kis, mapper, root.toString(), "test-python", "universe.json", true) {
+            int round;
+            @Override ZonedDateTime now() { return OPEN.plusMinutes(round * 2L); }
+            @Override JsonNode evaluate(Map<String, ?> payload) {
+                var result = mapper.createObjectNode();
+                if (payload.containsKey("recheck")) {
+                    if (round != 3) for (var code : codes) result.putObject(code).put("passed", true).putObject("conditions");
+                } else {
+                    result.put("input_count", 421).put("archive_missing", 0);
+                    var candidates = result.putObject("riemann").put("checked", 421).putArray("candidates");
+                    for (String code : codes) {
+                        if (round == 1 && code.equals("000003")) continue;
+                        candidates.addObject().put("code", code);
+                    }
+                }
+                return result;
+            }
+        };
+        when(kis.fetchVerifiedReadOnly(anyString(), anyString(), anyMap(), anyLong())).thenAnswer(call -> {
+            String tr = call.getArgument(1);
+            Map<String, String> params = call.getArgument(2);
+            String code = params.get("FID_INPUT_ISCD");
+            var body = mapper.createObjectNode();
+            var at = monitor.now().toInstant();
+            switch (tr) {
+                case "FHKST03010100" -> {
+                    body.putObject("output1").put("stck_shrn_iscd", code);
+                    body.set("output2", pages.computeIfAbsent(params.get("FID_INPUT_DATE_2"), this::chart));
+                }
+                case "FHKST01010100" -> {
+                    quotes.add(code);
+                    if (monitor.round < 2 || (monitor.round == 4 && code.equals("000004")))
+                        return new KisApiService.ReadOnlySnapshot("BUDGET_EXCEEDED", at, body);
+                    if (monitor.round == 3 && code.equals("000001")) break;
+                    body.putObject("output").put("stck_shrn_iscd", code)
+                        .put("stck_oprc", 10000).put("stck_prpr", 10200).put("stck_hgpr", 10200)
+                        .put("stck_lwpr", 9900).put("acml_vol", 2000).put("lstn_stcn", "50000000")
+                        .put("whol_loan_rmnd_rate", "2.4").put("temp_stop_yn", "N");
+                }
+                case "FHKST01010300" -> body.putArray("output").addObject()
+                    .put("stck_cntg_hour", monitor.now().format(DateTimeFormatter.ofPattern("HHmmss")))
+                    .put("stck_prpr", monitor.round == 3 && code.equals("000002") ? 10100 : 10200)
+                    .put("tday_rltv", "105.4");
+                case "FHKST66430300" -> body.putArray("output").addObject().put("stac_yymm", "202512")
+                    .put("bps", monitor.round == 3 && code.equals("000003") ? "0" : "5100");
+                default -> throw new AssertionError(tr);
+            }
+            return new KisApiService.ReadOnlySnapshot("AVAILABLE", at, body);
+        });
+        try {
+            monitor.scan();
+            assertThat(quotes).containsExactly("000001");
+            assertThat(monitor.diagnostics().failures()).containsEntry("RIEMANN_BUDGET", 4).containsEntry("RIEMANN_UNVERIFIED", 4);
+            monitor.round++;
+            monitor.scan();
+            assertThat(quotes).containsExactly("000001", "000002");
+            assertThat(monitor.status().result().at("/riemann/missing").asInt()).isEqualTo(3);
+            quotes.clear();
+            monitor.round++;
+            monitor.scan();
+            assertThat(quotes).containsExactly("000004", "000001", "000002", "000003");
+            assertThat(monitor.status().result().at("/riemann/rows").findValuesAsText("code")).isEqualTo(codes);
+            assertThat(monitor.status().result().at("/riemann/missing").asInt()).isZero();
+            assertThat(monitor.diagnostics().failures()).isEmpty();
+            monitor.round++;
+            monitor.scan();
+            assertThat(monitor.status().result().at("/riemann/rows")).isEmpty();
+            assertThat(monitor.diagnostics().failures()).isEqualTo(Map.of("RIEMANN_UNVERIFIED", 4, "RIEMANN_QUOTE", 1,
+                "RIEMANN_PRICE_MISMATCH", 1, "RIEMANN_BPS", 1, "RIEMANN_RECHECK", 1));
+            monitor.round++;
+            monitor.scan();
+            assertThat(monitor.diagnostics().failures()).isEqualTo(Map.of("RIEMANN_UNVERIFIED", 1, "RIEMANN_BUDGET", 1));
+            quotes.clear();
+            monitor.round++;
+            monitor.scan();
+            assertThat(quotes).containsExactly("000004", "000001", "000002", "000003");
+            assertThat(monitor.status().result().at("/riemann/rows").findValuesAsText("code")).isEqualTo(codes);
         } finally {
             monitor.stop();
         }
