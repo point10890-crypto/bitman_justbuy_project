@@ -40,7 +40,7 @@ public class FormulaAgentController {
             : List.of("--snapshot", snapshot, "--history", history, "--through", through);
     }
 
-    @PostMapping("/api/analysis/formula-agent")
+    @PostMapping({"/api/analysis/formula-agent", "/api/analysis/formula-agent/eight-signal/replay"})
     public JsonNode search(@AuthenticationPrincipal UUID userId) {
         guard.requirePro(userId);
         if (!Files.isRegularFile(python) || !Files.isRegularFile(project.resolve("backtest/eight_selector.py"))) {

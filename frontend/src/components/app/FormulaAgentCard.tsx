@@ -15,21 +15,32 @@ type Screening = {
   archive_missing?: number
   counts: { original: number; recent: number; common: number; selected: number }
   rows: { code: string; name: string; selected: boolean; observed_at?: string; recent: { all: Stats; spaced: Stats }; archive: { all: Stats } }[]
-  riemann?: {
-    checked: number; technical: number; missing: number
-    rows: { code: string; name: string; close: number; strength: number; pbr: number; fiscal_period: string
-      market_cap: number; credit_ratio: number; trade_time: string; conditions: Record<string, boolean> }[]
-  }
 }
 
-type LiveStatus = {
+type RiemannScreening = {
+  checked: number; technical: number; missing: number
+  rows: { code: string; name: string; close: number; strength: number; pbr: number; fiscal_period: string
+    market_cap: number; credit_ratio: number; trade_time: string; conditions: Record<string, boolean> }[]
+}
+
+type LiveStatus<T> = {
   status: 'WAITING' | 'UNAVAILABLE' | 'CLOSED' | 'READY' | 'PARTIAL'
   universe: number
   running: boolean
-  result: Screening | null
+  result: T | null
 }
 
-const liveLabels: Record<LiveStatus['status'], string> = {
+const strategies = [
+  { id: 'live', label: '8신호 20봉 장중 감시', method: 'GET', path: '/api/analysis/formula-agent/eight-signal' },
+  { id: 'riemann', label: '리만가설 신호 우량주', method: 'GET', path: '/api/analysis/formula-agent/riemann' },
+  { id: 'replay', label: '8신호 저장 자료 재현', method: 'POST', path: '/api/analysis/formula-agent/eight-signal/replay' },
+] as const
+type Strategy = typeof strategies[number]
+type LiveResponse =
+  | { mode: 'live'; data: LiveStatus<Screening> }
+  | { mode: 'riemann'; data: LiveStatus<RiemannScreening> }
+
+const liveLabels: Record<LiveStatus<unknown>['status'], string> = {
   WAITING: '장중 시세·수정일봉 확인 대기',
   UNAVAILABLE: 'KIS UN 감시 환경 미확인',
   CLOSED: '정규장 감시 종료 · 09:05–15:30 KST',
@@ -44,8 +55,10 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
   const [result, setResult] = useState<Screening | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [mode, setMode] = useState<'live' | 'replay' | 'riemann'>('live')
-  const [live, setLive] = useState<LiveStatus | null>(null)
+  const [strategy, setStrategy] = useState<Strategy>(strategies[0])
+  const mode = strategy.id
+  const [liveResponse, setLive] = useState<LiveResponse | null>(null)
+  const live = liveResponse?.mode === mode ? liveResponse.data : null
   const [liveError, setLiveError] = useState(false)
   const card = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(false)
@@ -68,15 +81,17 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
       current = controller
       try {
         const token = getStoredToken()
-        const response = await fetch(`${API_BASE}/api/analysis/formula-agent/live`, {
+        const response = await fetch(`${API_BASE}${strategy.path}`, {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
           cache: 'no-store',
         })
         if (!response.ok) await failWithApiError(response)
-        const next = await response.json() as LiveStatus
+        const next = await response.json()
         if (active) {
-          setLive(next)
+          setLive(mode === 'riemann'
+            ? { mode, data: next as LiveStatus<RiemannScreening> }
+            : { mode: 'live', data: next as LiveStatus<Screening> })
           setLiveError(false)
         }
       } catch {
@@ -94,7 +109,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [locked, mode, visible, manual])
+  }, [locked, mode, strategy.path, visible, manual])
 
   async function search() {
     if (locked) {
@@ -105,8 +120,9 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
     setError('')
     try {
       const token = getStoredToken()
-      const response = await fetch(`${API_BASE}/api/analysis/formula-agent`, {
-        method: 'POST',
+      const replay = strategies[2]
+      const response = await fetch(`${API_BASE}${replay.path}`, {
+        method: replay.method,
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         cache: 'no-store',
         signal: AbortSignal.timeout(55_000),
@@ -121,18 +137,26 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
     }
   }
 
-  const shown = mode === 'replay' ? result : mode === 'live' && !liveError ? live?.result : null
-  const riemann = mode === 'riemann' && !liveError ? live?.result?.riemann : null
+  const shown = mode === 'replay' ? result
+    : mode === 'live' && liveResponse?.mode === 'live' && !liveError ? liveResponse.data.result : null
+  const riemann = mode === 'riemann' && liveResponse?.mode === 'riemann' && !liveError ? liveResponse.data.result : null
 
   return (
     <section ref={card} id="formula-agent" className="search-rank-card formula-agent-card" aria-labelledby="formula-agent-title" aria-busy={busy}>
       <h2 id="formula-agent-title">수식 에이전트 검색</h2>
       <p>UN 통합 · 원형 8신호 · 20거래일 성과 검증</p>
       {locked ? <button className="section-endpoint-button" type="button" onClick={onSubscribe}>구독 안내</button> : <>
-        <div className="formula-mode" role="group" aria-label="수식 검색 모드">
-          <button type="button" aria-pressed={mode === 'live'} onClick={() => { setMode('live'); setManual(true) }}>장중 감시</button>
-          <button type="button" aria-pressed={mode === 'riemann'} onClick={() => { setMode('riemann'); setManual(true) }}>리만가설 우량주</button>
-          <button type="button" aria-pressed={mode === 'replay'} onClick={() => setMode('replay')}>저장 자료</button>
+        <div className="formula-mode formula-strategies" role="group" aria-label="전략별 조건검색">
+          {strategies.map(item => (
+            <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => {
+              setStrategy(item)
+              setManual(true)
+              setLiveError(false)
+            }}>
+              <strong>{item.label}</strong>
+              <code>{item.method} {item.path}</code>
+            </button>
+          ))}
         </div>
         {mode !== 'replay' && <p role="status">{liveError ? '감시 상태를 불러오지 못했습니다.' : live
           ? `${liveLabels[live.status]} · ${live.universe}종목 범위${live.running ? ' · 조회 중' : ''}`
