@@ -204,6 +204,10 @@
 .agent-home .agent-section-heading p { margin: 6px 0 0; color: var(--agent-muted); font-size: 12px; line-height: 1.5; }
 .agent-home .agent-section-heading > a { color: var(--agent-gold); font-size: 13px; white-space: nowrap; text-underline-offset: 4px; }
 .agent-home .agent-condition-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.agent-home .formula-agent-card h2 { margin: 0 0 8px; }
+.agent-home .formula-agent-card p { margin: 8px 0; color: #b9c7d8; }
+.agent-home .formula-agent-card details { border-top: 1px solid #2c3540; padding: 10px 0; }
+.agent-home .formula-agent-card summary { cursor: pointer; overflow-wrap: anywhere; }
 .agent-home .search-rank-card {
   --mode-accent: #e1bb4c;
   --mode-tint: #302b1d;

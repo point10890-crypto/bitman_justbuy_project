@@ -11,6 +11,7 @@ import { guides } from '../discovery/site'
 import { DetectionEvidence } from '../components/app/DetectionEvidence'
 import { AgentMascot } from '../components/app/AgentMascot'
 import { KeywordSearchPanel } from '../components/app/KeywordSearchPanel'
+import { FormulaAgentCard } from '../components/app/FormulaAgentCard'
 import { useSearchUpgrade } from '../hooks/useSearchUpgrade'
 import { ApiError } from '../api/subscriptionGate'
 import { searchKeywordStocks, type KeywordSearchResponse } from '../api/keywordSearchApi'
@@ -743,7 +744,9 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
       </div>
       <div className="agent-condition-grid">
       {displayedSections.map(section => (
-        <section id={section.id} className={`search-rank-card agent-card-${section.icon}`} key={section.id} aria-labelledby={`${section.id}-title`}>
+        <Fragment key={section.id}>
+        {section.id === 'alerts' && <FormulaAgentCard locked={locked} onSubscribe={() => navigate('/subscribe')} />}
+        <section id={section.id} className={`search-rank-card agent-card-${section.icon}`} aria-labelledby={`${section.id}-title`}>
           <div className="rank-card-title-row">
             <CategoryIcon type={section.icon} />
             <div className="rank-title-copy">
@@ -882,6 +885,7 @@ function HomeWorkspace({ hasAccess }: { hasAccess: boolean }) {
             </button>
           )}
         </section>
+        </Fragment>
       ))}
       </div>
 
