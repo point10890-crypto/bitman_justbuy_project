@@ -1,0 +1,7 @@
+{
+  "name": "bitman-formula-watch",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": { "test": "node --test *.test.cjs" },
+  "dependencies": { "playwright-core": "1.66.1" }
+}

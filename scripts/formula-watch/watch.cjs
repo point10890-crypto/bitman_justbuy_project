@@ -1,0 +1,176 @@
+'use strict'
+
+// A single Task Scheduler invocation. No interactive desktop, login or persistent profile.
+const fs = require('node:fs')
+const path = require('node:path')
+const { setTimeout: pause } = require('node:timers/promises')
+const { verify } = require('./verify.cjs')
+const root = path.dirname(__dirname)
+const inbox = path.join(root, 'inbox')
+const reports = path.join(root, 'reports')
+const ui = 'https://bitman-justbuy.pages.dev'
+const api = 'https://api.bit-man.net'
+const base = api + '/api/analysis/formula-agent/'
+const me = api + '/api/auth/me'
+const strategies = ['riemann', 'eight-signal']
+const reads = new Set([me, ...strategies.map(s => base + s)])
+const day = date => new Date(date.getTime() + 9 * 3600000).toISOString().slice(0, 10)
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+const now = () => new Date().toISOString()
+function fail(code) { throw new Error(code) }
+function reason(error, stage) {
+  // Never write URLs, request/response bodies, tokens, raw exception strings or browser traces.
+  return /^[A-Z][A-Z0-9_]{1,60}$/.test(error?.message) ? error.message : stage
+}
+function save(target, value) {
+  fs.writeFileSync(target + '.tmp', JSON.stringify(value) + '\n')
+  fs.renameSync(target + '.tmp', target)
+}
+function report(record) {
+  const date = day(new Date())
+  fs.appendFileSync(path.join(reports, date + '.jsonl'), JSON.stringify(record) + '\n')
+  save(path.join(reports, 'latest.json'), record)
+  if (record.outcome === 'VERIFIED') save(path.join(reports, 'last-complete.json'), record)
+  for (const entry of fs.readdirSync(reports, { withFileTypes: true })) {
+    if (/^\d{4}-\d\d-\d\d\.jsonl$/.test(entry.name) && entry.isFile()
+      && entry.name.slice(0, 10) < day(new Date(Date.now() - 31 * 86400000))) {
+      fs.unlinkSync(path.join(reports, entry.name))
+    }
+  }
+}
+
+function networkAllowed(method, url) {
+  if (method !== 'GET') return false
+  const target = new URL(url)
+  return reads.has(url) || (target.origin === ui && !target.pathname.startsWith('/api/'))
+}
+
+async function checkPage(browser, job) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, locale: 'ko-KR', timezoneId: 'Asia/Seoul',
+    serviceWorkers: 'block', acceptDownloads: false,
+  })
+  // The site only sees a placeholder. Attach the short-lived grant to the three
+  // permitted requests in transit. No dashboard refresh, replay, AI or order calls.
+  const marker = 'formula-card-probe'
+  await context.addInitScript(({ origin, marker }) => {
+    if (location.origin === origin) sessionStorage.setItem('bitman_token', marker)
+  }, { origin: ui, marker })
+  await context.route('**/*', async route => {
+    const req = route.request()
+    if (!networkAllowed(req.method(), req.url())) return route.abort()
+    if (!reads.has(req.url())) return route.continue()
+    if (req.headers().authorization !== 'Bearer ' + marker) return route.abort()
+    return route.continue({ headers: { ...req.headers(), authorization: 'Bearer ' + job.token } })
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(9500)
+  const card = page.locator('#formula-agent')
+  const checks = {}
+  async function capture(mode, poll = false) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === base + mode && r.request().method() === 'GET',
+        { timeout: poll ? 40000 : 12000 }),
+      poll ? Promise.resolve() : card.locator('button').filter({ hasText: 'GET /api/analysis/formula-agent/' + mode }).click(),
+    ])
+    if (response.status() !== 200) fail('STRATEGY_HTTP_' + response.status())
+    const payload = await response.json()
+    const received = now()
+    // React commits asynchronously. A scan may also finish while the page is open.
+    let last = 'CARD_RENDER'
+    for (let i = 0; i < 26; i++) {
+      const dom = await card.evaluate(el => {
+        const all = s => Array.from(el.querySelectorAll(s))
+        return {
+          active: el.querySelector('button[aria-pressed=true] code')?.innerText,
+          text: el.innerText,
+          codes: all('summary small').filter(e => e.getClientRects().length).map(e => e.innerText.trim()),
+          counts: all('.formula-counts dd').map(e => Number(e.innerText)),
+          times: all('time').map(e => e.dateTime),
+          fits: el.scrollWidth <= el.clientWidth + 1 && el.clientWidth > 0,
+        }
+      })
+      if (!dom.fits) fail('CARD_OVERFLOW')
+      const frame = read(path.join(inbox, 'state.json'))
+      const matches = [frame.expected, job.expected].find(s =>
+        (s.result?.snapshot_time ?? null) === (payload.result?.snapshot_time ?? null)
+        && (s.status === 'CLOSED') === (payload.status === 'CLOSED'))
+      if (matches) {
+        try { return { ...verify(mode, payload, dom, matches, received), received } }
+        catch (e) { last = reason(e, 'CARD_MISMATCH') }
+      } else last = 'SNAPSHOT_ROLLOVER'
+      await pause(i < 4 ? 100 : 500)
+    }
+    fail(last)
+  }
+  const [auth, html] = await Promise.all([
+    page.waitForResponse(r => r.url() === me && r.request().method() === 'GET', { timeout: 15000 }),
+    page.goto(ui + '/#formula-agent', { waitUntil: 'domcontentloaded', timeout: 15000 }),
+  ])
+  if (!html?.ok() || new URL(page.url()).origin !== ui) fail('PAGES_LOAD')
+  if (auth.status() !== 200) fail('AUTH_HTTP_' + auth.status())
+  if ((await auth.json()).name !== 'Formula Probe') fail('UNEXPECTED_SESSION')
+  await card.waitFor({ state: 'visible' })
+  for (const mode of strategies) checks[mode] = await capture(mode)
+  if (job.poll === 'riemann') checks.riemann = await capture('riemann')
+  // Observe the application's own timer, not a test-triggered refresh.
+  const polled = await capture(job.poll, true)
+  return { checks, polled: { mode: job.poll, ...polled } }
+}
+
+async function runAttempt(job, index) {
+  const { chromium } = require('playwright-core')
+  const candidates = [
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  ].filter(file => fs.existsSync(file))
+  if (!candidates.length) fail('BROWSER_MISSING')
+  const browser = await chromium.launch({
+    executablePath: candidates[index % candidates.length], headless: true,
+    chromiumSandbox: true, timeout: 12000,
+  }).catch(() => fail('BROWSER_START'))
+  try { return await checkPage(browser, job) }
+  finally { await browser.close().catch(() => {}) }
+}
+
+function outcome({ checks, polled }) {
+  const states = [...strategies.map(mode => checks[mode].status), polled.status]
+  if (states.every(s => s === 'CLOSED')) return 'CLOSED'
+  if (states.every(s => s === 'READY')) return 'VERIFIED'
+  if (states.includes('UNAVAILABLE')) return 'UNAVAILABLE'
+  if (states.includes('WAITING')) return 'WAITING'
+  return 'PARTIAL'
+}
+
+async function inspect(job, attempt = runAttempt) {
+  const errors = []
+  const started = now()
+  for (let i = 0; i < 2; i++) {
+    try {
+      const data = await attempt(job, i)
+      return { id: job.id, started, finished: now(), outcome: outcome(data), errors, ...data, diagnostics: job.diagnostics }
+    } catch (failure) {
+      errors.push(reason(failure, 'BROWSER_OR_NETWORK'))
+      if (Date.now() - Date.parse(job.at) > 87000) break
+    }
+  }
+  return { id: job.id, started, finished: now(), outcome: 'FAILED', errors, diagnostics: job.diagnostics }
+}
+
+async function main() {
+  const file = path.join(inbox, 'job.json')
+  if (!fs.existsSync(path.join(inbox, 'enabled')) || !fs.existsSync(file)) return
+  const job = read(file)
+  const age = Date.now() - Date.parse(job.at)
+  if (!(age >= -2000 && age < 80000) || !strategies.includes(job.poll)) return
+  const last = path.join(reports, 'latest.json')
+  if (fs.existsSync(last)) {
+    try { if (read(last).id === job.id) return } catch { /* Replace an incomplete report. */ }
+  }
+  const result = await inspect(job)
+  report(result)
+  if (result.outcome === 'FAILED') process.exitCode = 2
+}
+
+if (require.main === module) main().catch(() => { process.exitCode = 3 })
+module.exports = { networkAllowed, inspect, outcome }
