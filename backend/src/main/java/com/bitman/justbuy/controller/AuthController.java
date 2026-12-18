@@ -7,8 +7,11 @@ import com.bitman.justbuy.dto.RegisterRequest;
 import com.bitman.justbuy.dto.UpdateProfileRequest;
 import com.bitman.justbuy.dto.UserDto;
 import com.bitman.justbuy.service.AuthService;
+import com.bitman.justbuy.service.FormulaProbeAccess;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -20,9 +23,11 @@ import java.util.UUID;
 public class AuthController {
 
     private final AuthService authService;
+    private final SubscriptionAccessGuard guard;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, SubscriptionAccessGuard guard) {
         this.authService = authService;
+        this.guard = guard;
     }
 
     @PostMapping("/register")
@@ -36,7 +41,14 @@ public class AuthController {
     }
 
     @GetMapping("/me")
-    public ResponseEntity<UserDto> me(@AuthenticationPrincipal UUID userId) {
+    public ResponseEntity<UserDto> me(@AuthenticationPrincipal UUID userId, Authentication authentication) {
+        if (authentication.getAuthorities().stream().anyMatch(a -> FormulaProbeAccess.AUTHORITY.equals(a.getAuthority()))) {
+            guard.requirePro(userId);
+            // Never expose the real owner's identity or trigger account writes during a probe.
+            var view = new UserDto(new UUID(0, 0), "", "Formula Probe", "USER", "PRO",
+                null, null, null, null, null, null, null, false, null);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(view);
+        }
         return ResponseEntity.ok(authService.getCurrentUser(userId));
     }
 

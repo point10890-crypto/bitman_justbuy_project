@@ -1,15 +1,20 @@
 package com.bitman.justbuy.security;
 
+import com.bitman.justbuy.entity.Role;
 import com.bitman.justbuy.entity.User;
 import com.bitman.justbuy.repository.UserRepository;
+import com.bitman.justbuy.service.FormulaProbeAccess;
 import com.bitman.justbuy.service.JwtService;
 import io.jsonwebtoken.Claims;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -22,6 +27,7 @@ import java.time.ZoneId;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -39,10 +45,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private static final Set<String> PROBE_READS = Set.of(
+        "/api/auth/me",
+        "/api/analysis/formula-agent/eight-signal",
+        "/api/analysis/formula-agent/riemann");
+    private FormulaProbeAccess probeAccess;
+    private String probeOwner;
 
     public JwtAuthenticationFilter(JwtService jwtService, UserRepository userRepository) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
+    }
+
+    @Autowired(required = false)
+    void configureFormulaProbe(FormulaProbeAccess access, @Value("${bitman.admin.email:}") String email) {
+        probeAccess = access;
+        probeOwner = email.trim();
     }
 
     @Override
@@ -55,6 +73,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7);
+            if (token.startsWith(FormulaProbeAccess.PREFIX)) {
+                filterProbe(request, response, filterChain, token);
+                return;
+            }
 
             try {
                 if (jwtService.isValid(token)) {
@@ -81,6 +103,37 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void filterProbe(HttpServletRequest request, HttpServletResponse response, FilterChain chain, String token)
+            throws IOException, ServletException {
+        // Cloudflare can also arrive over loopback. Never use the peer address as proof.
+        String path = request.getRequestURI();
+        if (probeAccess == null || probeOwner.isBlank() || request.getDispatcherType() != DispatcherType.REQUEST
+                || !"GET".equals(request.getMethod()) || request.getQueryString() != null
+                || !PROBE_READS.contains(path) || !path.equals(request.getServletPath())
+                || request.getPathInfo() != null || !request.getContextPath().isEmpty()
+                || !probeAccess.accepts(token)) {
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
+        }
+        // Check the configured owner on every request. Controllers still enforce requirePro.
+        var owner = userRepository.findFirstByEmailIgnoreCaseOrderByCreatedAtAsc(probeOwner)
+            .filter(user -> user.getRole() == Role.ADMIN).map(User::getId);
+        if (owner.isEmpty()) {
+            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
+        }
+        var previous = SecurityContextHolder.getContext();
+        var restricted = SecurityContextHolder.createEmptyContext();
+        restricted.setAuthentication(new UsernamePasswordAuthenticationToken(owner.get(), null,
+            List.of(new SimpleGrantedAuthority(FormulaProbeAccess.AUTHORITY))));
+        SecurityContextHolder.setContext(restricted);
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            SecurityContextHolder.setContext(previous);
+        }
     }
 
     /**

@@ -22,6 +22,7 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -31,6 +32,8 @@ public class FormulaLiveMonitor {
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
     private static final Duration FRESHNESS = Duration.ofMinutes(6);
+    private static final Duration RECOVERY_COOLDOWN = Duration.ofMinutes(5);
+    private static final int MAX_RETRIES_PER_CYCLE = 12;
     private static final int HISTORY = 750;
     private static final String CHART = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice";
     private final KisApiService kis;
@@ -50,6 +53,8 @@ public class FormulaLiveMonitor {
     private int warmCursor;
     private int cursor;
     private volatile Published published;
+    private Instant lastRecovery;
+    private volatile Diagnostics diagnostics = new Diagnostics("IDLE", null, null, 0, 0, 0, 0, 0, Map.of());
 
     private record Stock(String code, String name) {}
     private record Bar(String date, long open, long high, long low, long close, long volume) {}
@@ -59,6 +64,8 @@ public class FormulaLiveMonitor {
             Instant observed_at, List<Bar> bars) {}
     private record Published(LocalDate day, int expected, Instant oldest, JsonNode result) {}
     public record Status(String status, int universe, boolean running, JsonNode result) {}
+    public record Diagnostics(String phase, String startedAt, String finishedAt, int attempted, int observed,
+                              int retried, int recovered, int consecutiveFailures, Map<String, Integer> failures) {}
 
     public FormulaLiveMonitor(KisApiService kis, ObjectMapper mapper,
             @Value("${bitman.formula.root:C:/Kiwoom수식_Agent}") String root,
@@ -102,26 +109,73 @@ public class FormulaLiveMonitor {
 
     @Scheduled(cron = "0 1/2 8-15 * * MON-FRI", zone = "Asia/Seoul")
     void scheduledScan() {
+        enqueue(false);
+    }
+
+    public Diagnostics diagnostics() { return diagnostics; }
+
+    /** An external watchdog may request one catch-up attempt, never a parallel scan. */
+    public synchronized boolean requestRecovery() {
+        Instant at = now().toInstant();
+        if (lastRecovery != null && at.isBefore(lastRecovery.plus(RECOVERY_COOLDOWN))) return false;
+        if (!enqueue(true)) return false;
+        lastRecovery = at;
+        return true;
+    }
+
+    private boolean enqueue(boolean recovery) {
         var now = now();
-        if (!enabled || !(inSession(now) || warming(now)) || !kis.isAvailable()
-            || !Files.isRegularFile(python) || !Files.isRegularFile(universeFile) || !running.compareAndSet(false, true)) return;
-        worker.submit(() -> {
-            try { scan(); }
-            catch (IOException | RuntimeException failure) {
-                log.warn("Formula UN scan incomplete ({})", failure.getClass().getSimpleName());
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            } finally {
+        if (!enabled || !(inSession(now) || (!recovery && warming(now))) || !kis.isAvailable()
+            || !Files.isRegularFile(python) || !Files.isRegularFile(universeFile) || !running.compareAndSet(false, true)) return false;
+        try {
+            if (recovery && !"WAITING".equals(status().status())) {
                 running.set(false);
+                return false;
             }
-        });
+            worker.execute(() -> {
+                try { scan(); }
+                catch (IOException | RuntimeException failure) {
+                    log.warn("Formula UN scan incomplete ({})", failure.getClass().getSimpleName());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    running.set(false);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException stopped) {
+            running.set(false);
+            return false;
+        }
     }
 
     void scan() throws IOException, InterruptedException {
         var now = now();
+        if (!warming(now) && !inSession(now)) return;
+        var prior = diagnostics;
+        if (!now.toLocalDate().equals(session)) prior = new Diagnostics("IDLE", null, null, 0, 0, 0, 0, 0, Map.of());
+        diagnostics = new Diagnostics(warming(now) ? "WARMING" : "SCANNING", now.toInstant().toString(),
+            prior.finishedAt(), prior.attempted(), prior.observed(), prior.retried(), prior.recovered(),
+            prior.consecutiveFailures(), prior.failures());
+        var cycle = new Cycle();
+        String phase = "FAILED";
+        try {
+            phase = runCycle(now, cycle);
+        } finally {
+            boolean failed = "FAILED".equals(phase) || "NO_DATA".equals(phase);
+            if ("FAILED".equals(phase)) cycle.record(cycle.stage);
+            boolean warm = warming(now);
+            if (!warm) unavailable.values().forEach(cycle::record);
+            diagnostics = new Diagnostics(phase, now.toInstant().toString(), now().toInstant().toString(),
+                warm ? warmCursor : attempted.size(), warm ? histories.size() : observations.size(),
+                cycle.retried.size(), cycle.recovered, failed ? prior.consecutiveFailures() + 1 : 0,
+                Map.copyOf(cycle.failures));
+            if (failed || !cycle.retried.isEmpty()) log.info("Formula UN cycle {}", diagnostics);
+        }
+    }
+
+    private String runCycle(ZonedDateTime now, Cycle cycle) throws IOException, InterruptedException {
         LocalDate day = now.toLocalDate();
-        LocalDate previous = KoreanMarketCalendar.previousTradingDay(day);
-        var universe = universe();
         if (!day.equals(session)) {
             session = day;
             warmCursor = 0;
@@ -131,6 +185,9 @@ public class FormulaLiveMonitor {
             attempted.clear();
             unavailable.clear();
         }
+        LocalDate previous = KoreanMarketCalendar.previousTradingDay(day);
+        var universe = universe();
+        cycle.stage = "CHART";
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(95);
         if (warming(now)) {
             // Only completed, adjusted UN history. No current prices, attempts or signals
@@ -139,14 +196,13 @@ public class FormulaLiveMonitor {
             while (warmCursor < universe.size() && deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4)
                     && warming(now())) {
                 var stock = universe.get(warmCursor++);
-                var page = page(stock.code(), previous, deadline);
-                if (page != null && !page.bars().isEmpty() && previous.format(DAY).equals(page.bars().getFirst().date()))
-                    history(stock.code(), page.bars(), deadline);
+                var page = page(stock.code(), previous, deadline, cycle);
+                if (page == null || page.bars().isEmpty() || !previous.format(DAY).equals(page.bars().getFirst().date())
+                        || history(stock.code(), page.bars(), deadline, cycle) == null) cycle.record("WARMUP_HISTORY");
             }
             if (start != warmCursor) log.info("Formula UN history through={} visited={} cached={}", previous, warmCursor, histories.size());
-            return;
+            return "WARMED";
         }
-        if (!inSession(now)) return;
         for (int visited = 0; visited < universe.size()
                 && deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4)
                 && inSession(now()); visited++) {
@@ -154,7 +210,7 @@ public class FormulaLiveMonitor {
             cursor = (cursor + 1) % universe.size();
             attempted.add(stock.code());
             unavailable.remove(stock.code());
-            var measured = observe(stock, day, previous, deadline);
+            var measured = observe(stock, day, previous, deadline, cycle);
             if (measured != null) observations.put(stock.code(), measured);
             else observations.remove(stock.code());
         }
@@ -168,11 +224,13 @@ public class FormulaLiveMonitor {
         if (observations.isEmpty()) {
             published = null;
             log.warn("Formula UN no current observations day={} attempted={} failures={}", day, attempted.size(), unavailable);
-            return;
+            return "NO_DATA";
         }
+        cycle.stage = "EVALUATOR";
         var result = (ObjectNode) evaluate(Map.of("day", day.format(DAY), "through", previous.format(DAY),
             "finished", finish.toString(), "environment", "real", "rows", observations.values()));
-        verifyRiemann(result.path("riemann"), day);
+        cycle.stage = "RIEMANN";
+        verifyRiemann(result.path("riemann"), day, cycle);
         var oldest = observations.values().stream().map(Observation::observed_at).min(Comparator.naturalOrder()).orElseThrow();
         result.put("oldest_observed_at", oldest.toString()).put("attempted", attempted.size())
             .put("snapshot_time", now().toInstant().toString());
@@ -182,9 +240,43 @@ public class FormulaLiveMonitor {
             result.path("archive_missing"), result.path("rows").findValuesAsText("code"), riemann.path("checked"),
             riemann.path("technical"), riemann.path("missing"), riemann.path("rows").findValuesAsText("code"), unavailable);
         published = new Published(day, universe.size(), oldest, result);
+        return "PUBLISHED";
     }
 
-    private void verifyRiemann(JsonNode value, LocalDate day) throws InterruptedException {
+    /** Retry only the failed KIS request. Keep already verified pages, other stocks and
+     * the original deadline. KisApiService applies the shared rate limit to both attempts. */
+    private final class Cycle {
+        private final Set<String> retried = new HashSet<>();
+        private final Map<String, Integer> failures = new TreeMap<>();
+        private int recovered;
+        private String stage = "UNIVERSE";
+
+        void record(String reason) { failures.merge(reason, 1, Integer::sum); }
+
+        KisApiService.ReadOnlySnapshot read(String path, String tr, Map<String, String> params, long deadline) {
+            var response = fetch(path, tr, params, deadline);
+            if ("PROVIDER_ERROR".equals(response.status()) && retried.size() < MAX_RETRIES_PER_CYCLE
+                    && !Thread.currentThread().isInterrupted() && KisRestThrottle.remaining(deadline) > TimeUnit.SECONDS.toNanos(4)
+                    && (inSession(now()) || warming(now())) && retried.add(params.get("FID_INPUT_ISCD"))) {
+                response = fetch(path, tr, params, deadline);
+                if ("AVAILABLE".equals(response.status())) recovered++;
+            }
+            if ("TOKEN_UNAVAILABLE".equals(response.status())) record("TOKEN_UNAVAILABLE");
+            return response;
+        }
+
+        private KisApiService.ReadOnlySnapshot fetch(String path, String tr, Map<String, String> params, long deadline) {
+            try {
+                var response = kis.fetchVerifiedReadOnly(path, tr, params, deadline);
+                if (response != null && response.body() != null && response.fetchedAt() != null) return response;
+            } catch (RuntimeException ignored) {
+                // Keep a transport/decoding failure isolated to this read. Never log provider payloads.
+            }
+            return new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", now().toInstant(), mapper.createObjectNode());
+        }
+    }
+
+    private void verifyRiemann(JsonNode value, LocalDate day, Cycle cycle) throws InterruptedException {
         if (!(value instanceof ObjectNode riemann)) return;
         var candidates = riemann.remove("candidates");
         var rows = riemann.putArray("rows");
@@ -196,7 +288,7 @@ public class FormulaLiveMonitor {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         for (var candidate : candidates) {
             String code = candidate.path("code").asText();
-            var result = verifyCandidate(candidate, day, deadline, recheck);
+            var result = verifyCandidate(candidate, day, deadline, recheck, cycle);
             if (result == null) missing.add(code);
             else if (result.path("passed").asBoolean()) verified.put(code, result);
         }
@@ -204,7 +296,8 @@ public class FormulaLiveMonitor {
             JsonNode updated = mapper.createObjectNode();
             try {
                 updated = evaluate(Map.of("recheck", recheck));
-            } catch (IOException failure) {
+            } catch (IOException | RuntimeException failure) {
+                cycle.record("TECHNICAL_RECHECK");
                 log.warn("Formula UN technical recheck unavailable ({})", failure.getClass().getSimpleName());
             }
             for (var entry : verified.entrySet()) {
@@ -218,11 +311,14 @@ public class FormulaLiveMonitor {
                 }
             }
         }
-        if (!missing.isEmpty()) log.info("Formula UN riemann unverified={}", missing);
+        if (!missing.isEmpty()) {
+            cycle.failures.put("RIEMANN_UNVERIFIED", missing.size());
+            log.info("Formula UN riemann unverified={}", missing);
+        }
         riemann.put("missing", missing.size());
     }
 
-    private ObjectNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline, List<Observation> recheck) {
+    private ObjectNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline, List<Observation> recheck, Cycle cycle) {
         String code = candidate.path("code").asText();
         var original = observations.get(code);
         var now = now();
@@ -231,7 +327,7 @@ public class FormulaLiveMonitor {
             || deadline - System.nanoTime() <= TimeUnit.SECONDS.toNanos(4)) return null;
 
         var request = Map.of("FID_COND_MRKT_DIV_CODE", "UN", "FID_INPUT_ISCD", code);
-        var quote = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", request, deadline);
+        var quote = cycle.read("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", request, deadline);
         if (!"AVAILABLE".equals(quote.status()) || quote.fetchedAt() == null
             || quote.fetchedAt().isBefore(original.observed_at())) return null;
         var q = quote.body().path("output");
@@ -248,7 +344,7 @@ public class FormulaLiveMonitor {
         boolean t = between(credit, 0, 10);
         if (!a || !t) return mapper.createObjectNode().put("passed", false);
 
-        var trades = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/quotations/inquire-ccnl", "FHKST01010300", request, deadline);
+        var trades = cycle.read("/uapi/domestic-stock/v1/quotations/inquire-ccnl", "FHKST01010300", request, deadline);
         if (!"AVAILABLE".equals(trades.status())) return null;
         LocalTime tradeTime = null;
         BigDecimal strength = null;
@@ -269,7 +365,7 @@ public class FormulaLiveMonitor {
         if (strength == null || tradePrice != close) return null;
         if (!between(strength, 100, 1000)) return mapper.createObjectNode().put("passed", false);
 
-        var annual = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300",
+        var annual = cycle.read("/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300",
             Map.of("FID_DIV_CLS_CODE", "0", "FID_COND_MRKT_DIV_CODE", "J", "FID_INPUT_ISCD", code), deadline);
         if (!"AVAILABLE".equals(annual.status())) return null;
         String period = "";
@@ -328,14 +424,14 @@ public class FormulaLiveMonitor {
         return List.copyOf(stocks.values());
     }
 
-    private Observation observe(Stock stock, LocalDate day, LocalDate previous, long deadline) {
-        Page page = page(stock.code(), day, deadline);
+    private Observation observe(Stock stock, LocalDate day, LocalDate previous, long deadline, Cycle cycle) {
+        Page page = page(stock.code(), day, deadline, cycle);
         if (page == null || page.bars().size() < 2) return missing(stock, "CHART");
         Bar forming = page.bars().getFirst();
         var recent = page.bars().subList(1, page.bars().size());
         if (!forming.date().equals(day.format(DAY)) || forming.volume() == 0
             || !recent.getFirst().date().equals(previous.format(DAY))) return missing(stock, "NO_SESSION_BAR");
-        var history = history(stock.code(), recent, deadline);
+        var history = history(stock.code(), recent, deadline, cycle);
         if (history == null) return missing(stock, "HISTORY");
         var ordered = new ArrayList<>(history.reversed());
         ordered.add(forming);
@@ -347,13 +443,13 @@ public class FormulaLiveMonitor {
         return null;
     }
 
-    private List<Bar> history(String code, List<Bar> recent, long deadline) {
+    private List<Bar> history(String code, List<Bar> recent, long deadline, Cycle cycle) {
         var history = histories.get(code);
         if (history == null || history.size() < recent.size() || !history.subList(0, recent.size()).equals(recent)) {
             var bars = new ArrayList<>(recent);
             while (bars.size() < HISTORY) {
                 var end = LocalDate.parse(bars.getLast().date(), DAY).minusDays(1);
-                var older = page(code, end, deadline);
+                var older = page(code, end, deadline, cycle);
                 if (older == null) return null;
                 if (older.bars().isEmpty()) break;
                 bars.addAll(older.bars());
@@ -365,8 +461,8 @@ public class FormulaLiveMonitor {
         return history;
     }
 
-    private Page page(String code, LocalDate end, long deadline) {
-        var response = kis.fetchVerifiedReadOnly(CHART, "FHKST03010100", Map.of(
+    private Page page(String code, LocalDate end, long deadline, Cycle cycle) {
+        var response = cycle.read(CHART, "FHKST03010100", Map.of(
             "FID_COND_MRKT_DIV_CODE", "UN", "FID_INPUT_ISCD", code, "FID_PERIOD_DIV_CODE", "D",
             "FID_ORG_ADJ_PRC", "0", "FID_INPUT_DATE_1", end.minusDays(180).format(DAY),
             "FID_INPUT_DATE_2", end.format(DAY)), deadline);
@@ -380,6 +476,8 @@ public class FormulaLiveMonitor {
             String date = row.path("stck_bsop_date").asText();
             if (date.isBlank() && row.path("stck_clpr").asText().isBlank()) continue;
             if (!date.matches("[0-9]{8}") || date.compareTo(before) >= 0) return null;
+            try { LocalDate.parse(date, DAY); }
+            catch (DateTimeException invalid) { return null; }
             long open = row.path("stck_oprc").asLong(-1), high = row.path("stck_hgpr").asLong(-1);
             long low = row.path("stck_lwpr").asLong(-1), close = row.path("stck_clpr").asLong(-1);
             long volume = row.path("acml_vol").asLong(-1);

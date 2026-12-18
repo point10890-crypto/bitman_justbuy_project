@@ -14,9 +14,13 @@ import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
 
 class FormulaLiveMonitorTest {
@@ -38,16 +42,22 @@ class FormulaLiveMonitorTest {
         assertThat(FormulaLiveMonitor.inSession(OPEN.plusDays(4))).isFalse();
     }
 
-    @Test
-    void warmsAllCodesWithoutPublishingThenRechecksMovingQuoteAndDropsMissingData(@TempDir Path root) throws Exception {
+    private void createInputs(Path root) throws java.io.IOException {
         var universe = mapper.createObjectNode().put("market", "UN");
         var active = universe.putArray("active");
         for (int i = 1; i <= 421; i++) active.addObject().put("code", "%06d".formatted(i)).put("name", "test" + i);
         mapper.writeValue(root.resolve("universe.json").toFile(), universe);
         Files.createFile(root.resolve("test-python"));
+    }
+
+    @Test
+    void warmsAllCodesWithoutPublishingThenRechecksMovingQuoteAndDropsMissingData(@TempDir Path root) throws Exception {
+        createInputs(root);
         var kis = mock(KisApiService.class);
         when(kis.isAvailable()).thenReturn(true);
         var chartReads = new AtomicInteger();
+        var flakyChart = new AtomicInteger();
+        var flakyTrade = new AtomicInteger();
         var pages = new HashMap<String, JsonNode>();
         var monitor = new FormulaLiveMonitor(kis, mapper, root.toString(), "test-python", "universe.json", true) {
             ZonedDateTime time = OPEN.minusMinutes(30);
@@ -78,6 +88,8 @@ class FormulaLiveMonitorTest {
                 case "FHKST03010100" -> {
                     chartReads.incrementAndGet();
                     assertThat(params.get("FID_ORG_ADJ_PRC")).isEqualTo("0");
+                    if (monitor.time.equals(OPEN) && code.equals("000003") && flakyChart.getAndIncrement() == 0)
+                        return new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", monitor.time.toInstant(), body);
                     if (monitor.time.isAfter(OPEN) && code.equals("000002"))
                         return new KisApiService.ReadOnlySnapshot("PROVIDER_ERROR", monitor.time.toInstant(), body);
                     body.putObject("output1").put("stck_shrn_iscd", code);
@@ -87,8 +99,11 @@ class FormulaLiveMonitorTest {
                     .put("stck_oprc", 10000).put("stck_prpr", 10200).put("stck_hgpr", 10200)
                     .put("stck_lwpr", 9900).put("acml_vol", 2000).put("lstn_stcn", "50000000")
                     .put("whol_loan_rmnd_rate", "2.4").put("temp_stop_yn", "N");
-                case "FHKST01010300" -> body.putArray("output").addObject().put("stck_cntg_hour", "090459")
-                    .put("stck_prpr", 10200).put("tday_rltv", "105.4");
+                case "FHKST01010300" -> {
+                    if (flakyTrade.getAndIncrement() == 0) throw new IllegalStateException("transient transport failure");
+                    body.putArray("output").addObject().put("stck_cntg_hour", "090459")
+                        .put("stck_prpr", 10200).put("tday_rltv", "105.4");
+                }
                 case "FHKST66430300" -> body.putArray("output").addObject().put("stac_yymm", "202512").put("bps", "5100");
                 default -> throw new AssertionError(tr);
             }
@@ -97,11 +112,15 @@ class FormulaLiveMonitorTest {
         try {
             monitor.scan();
             assertThat(chartReads.getAndSet(0)).isEqualTo(421 * 8);
+            assertThat(monitor.diagnostics().phase()).isEqualTo("WARMED");
             assertThat(monitor.status().result()).isNull();
             monitor.time = OPEN;
             assertThat(monitor.status().status()).isEqualTo("WAITING");
             monitor.scan();
-            assertThat(chartReads.getAndSet(0)).isEqualTo(421);
+            assertThat(chartReads.getAndSet(0)).isEqualTo(422);
+            assertThat(monitor.diagnostics()).isEqualTo(new FormulaLiveMonitor.Diagnostics(
+                "PUBLISHED", OPEN.toInstant().toString(), OPEN.toInstant().toString(), 421, 421, 2, 2, 0, Map.of()));
+            assertThat(monitor.requestRecovery()).isFalse();
             var live = monitor.status();
             assertThat(live.status()).isEqualTo("READY");
             assertThat(live.result().path("attempted").asInt()).isEqualTo(421);
@@ -112,6 +131,10 @@ class FormulaLiveMonitorTest {
             assertThat(row.path("conditions").fieldNames()).toIterable().containsExactlyInAnyOrder("A","B","G","S","T");
             monitor.time = OPEN.plusMinutes(2);
             monitor.scan();
+            assertThat(monitor.diagnostics().retried()).isEqualTo(1);
+            assertThat(monitor.diagnostics().recovered()).isZero();
+            assertThat(monitor.diagnostics().failures()).containsEntry("CHART", 1).containsEntry("RIEMANN_UNVERIFIED", 1);
+            assertThat(monitor.requestRecovery()).isFalse();
             assertThat(monitor.status().status()).isEqualTo("PARTIAL");
             assertThat(monitor.status().result().path("input_count").asInt()).isEqualTo(420);
             assertThat(monitor.status().result().at("/riemann/missing").asInt()).isEqualTo(1);
@@ -120,6 +143,84 @@ class FormulaLiveMonitorTest {
             assertThat(monitor.status().status()).isEqualTo("WAITING");
             assertThat(monitor.status().result()).isNull();
         } finally {
+            monitor.stop();
+        }
+    }
+
+    @Test
+    void reportsNoPublicationAndCapsRetriesEvenDuringProviderOutage(@TempDir Path root) throws Exception {
+        createInputs(root);
+        var kis = mock(KisApiService.class);
+        when(kis.isAvailable()).thenReturn(true);
+        var monitor = new FormulaLiveMonitor(kis, mapper, root.toString(), "test-python", "universe.json", true) {
+            @Override ZonedDateTime now() { return OPEN; }
+        };
+        var reads = new HashMap<String, Integer>();
+        when(kis.fetchVerifiedReadOnly(anyString(), anyString(), anyMap(), anyLong())).thenAnswer(call -> {
+            Map<String,String> params = call.getArgument(2);
+            String code = params.get("FID_INPUT_ISCD");
+            reads.merge(code, 1, Integer::sum);
+            String status = code.equals("000001") ? "TOKEN_UNAVAILABLE" : "PROVIDER_ERROR";
+            return new KisApiService.ReadOnlySnapshot(status, OPEN.toInstant(), mapper.createObjectNode());
+        });
+        try {
+            monitor.scan();
+            assertThat(reads).hasSize(421).containsEntry("000001", 1);
+            assertThat(Collections.frequency(reads.values(), 2)).isEqualTo(12);
+            assertThat(Collections.max(reads.values())).isEqualTo(2);
+            assertThat(monitor.diagnostics().phase()).isEqualTo("NO_DATA");
+            assertThat(monitor.diagnostics().consecutiveFailures()).isEqualTo(1);
+            assertThat(monitor.diagnostics().observed()).isZero();
+            assertThat(monitor.diagnostics().failures()).containsEntry("TOKEN_UNAVAILABLE", 1);
+            assertThat(monitor.status().status()).isEqualTo("WAITING");
+            assertThat(monitor.status().result()).isNull();
+            Files.writeString(root.resolve("universe.json"), "{}");
+            assertThatThrownBy(monitor::scan).isInstanceOf(java.io.IOException.class);
+            assertThat(monitor.diagnostics().phase()).isEqualTo("FAILED");
+            assertThat(monitor.diagnostics().failures()).containsEntry("UNIVERSE", 1);
+            assertThat(monitor.diagnostics().consecutiveFailures()).isEqualTo(2);
+        } finally {
+            monitor.stop();
+        }
+    }
+
+    @Test
+    void watchdogCannotBypassSessionConfigurationCooldownOrSingleWorker(@TempDir Path root) throws Exception {
+        createInputs(root);
+        var kis = mock(KisApiService.class);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var invocations = new AtomicInteger();
+        var monitor = new FormulaLiveMonitor(kis, mapper, root.toString(), "test-python", "universe.json", true) {
+            volatile ZonedDateTime time = OPEN;
+            @Override ZonedDateTime now() { return time; }
+            @Override void scan() throws InterruptedException {
+                invocations.incrementAndGet();
+                entered.countDown();
+                release.await(5, TimeUnit.SECONDS);
+            }
+        };
+        try {
+            assertThat(monitor.requestRecovery()).isFalse();
+            when(kis.isAvailable()).thenReturn(true);
+            monitor.time = OPEN.minusMinutes(15);
+            assertThat(monitor.requestRecovery()).isFalse();
+            monitor.time = OPEN;
+            assertThat(monitor.requestRecovery()).isTrue();
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            monitor.scheduledScan();
+            monitor.time = OPEN.plusMinutes(5);
+            assertThat(monitor.requestRecovery()).isFalse();
+            release.countDown();
+            await().atMost(3, TimeUnit.SECONDS).until(() -> !monitor.status().running());
+            monitor.time = OPEN.plusMinutes(4).plusSeconds(59);
+            assertThat(monitor.requestRecovery()).isFalse();
+            monitor.time = OPEN.plusMinutes(5);
+            assertThat(monitor.requestRecovery()).isTrue();
+            await().atMost(3, TimeUnit.SECONDS).until(() -> !monitor.status().running());
+            assertThat(invocations.get()).isEqualTo(2);
+        } finally {
+            release.countDown();
             monitor.stop();
         }
     }
