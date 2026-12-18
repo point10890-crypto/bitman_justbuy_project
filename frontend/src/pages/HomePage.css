@@ -208,6 +208,16 @@
 .agent-home .formula-agent-card p { margin: 8px 0; color: #b9c7d8; }
 .agent-home .formula-agent-card details { border-top: 1px solid #2c3540; padding: 10px 0; }
 .agent-home .formula-agent-card summary { cursor: pointer; overflow-wrap: anywhere; }
+.agent-home .formula-agent-card summary span { display: block; margin-top: 5px; color: #bed0e3; }
+.agent-home .formula-agent-card summary small { color: #9eafc2; }
+.agent-home .formula-mode, .agent-home .formula-counts { display: grid; gap: 8px; }
+.agent-home .formula-mode { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 0; }
+.agent-home .formula-mode button { min-height: 44px; border: 1px solid #3b4959; border-radius: 9px; background: #19232e; color: #dee8f2; }
+.agent-home .formula-mode button[aria-pressed="true"] { border-color: #e5ca78; color: #ffe29a; background: #2d281b; }
+.agent-home .formula-counts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.agent-home .formula-counts div { background: #111923; border-radius: 8px; padding: 8px; text-align: center; }
+.agent-home .formula-counts dt { color: #aebed0; font-size: 12px; }
+.agent-home .formula-counts dd { margin: 3px 0 0; color: #f4e1a2; font-weight: 700; font-variant-numeric: tabular-nums; }
 .agent-home .search-rank-card {
   --mode-accent: #e1bb4c;
   --mode-tint: #302b1d;
@@ -458,4 +468,17 @@
   .agent-home .home-upgrade a { width: 100%; }
   .agent-home .subscribe-sticky-cta { bottom: calc(78px + env(safe-area-inset-bottom)); }
   .search-app-shell .agent-home:has(.subscribe-sticky-cta) { padding-bottom: 84px; }
+  .agent-home .agent-welcome-copy > p { font-size: 13px; line-height: 1.5; }
+  .agent-home .maker-search-box button, .agent-home .agent-mode-nav a,
+  .agent-home .section-endpoint-button { min-height: 44px; font-size: 13px; }
+  .agent-home .rank-title-copy > span { font-size: 12px; line-height: 1.5; }
+  .agent-home .rank-table-head { display: none; }
+  .agent-home .rank-table-row { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px 12px; }
+  .agent-home .rank-table-row > .rank-name { grid-column: 1 / -1; }
+  .agent-home .rank-table-row > span[data-mobile-label] { white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  .agent-home .rank-table-row > span[data-mobile-label]::before {
+    content: attr(data-mobile-label); display: block; margin-bottom: 2px; color: #a4b3c5; font-size: 11px;
+  }
+  .agent-home .formula-agent-card p { font-size: 13px; line-height: 1.5; }
+  .agent-home .formula-agent-card summary { min-height: 44px; line-height: 1.5; }
 }
