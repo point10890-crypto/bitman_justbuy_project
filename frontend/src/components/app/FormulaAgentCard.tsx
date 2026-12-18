@@ -23,6 +23,15 @@ type RiemannScreening = {
     market_cap: number; credit_ratio: number; trade_time: string; conditions: Record<string, boolean> }[]
 }
 
+type LiveSnapshot = {
+  day: string
+  market: 'UN'
+  environment: 'real'
+  oldest_observed_at: string
+  snapshot_time: string
+  attempted: number
+}
+
 type LiveStatus<T> = {
   status: 'WAITING' | 'UNAVAILABLE' | 'CLOSED' | 'READY' | 'PARTIAL'
   universe: number
@@ -37,8 +46,8 @@ const strategies = [
 ] as const
 type Strategy = typeof strategies[number]
 type LiveResponse =
-  | { mode: 'live'; data: LiveStatus<Screening> }
-  | { mode: 'riemann'; data: LiveStatus<RiemannScreening> }
+  | { mode: 'live'; data: LiveStatus<Screening & LiveSnapshot> }
+  | { mode: 'riemann'; data: LiveStatus<RiemannScreening & LiveSnapshot> }
 
 const liveLabels: Record<LiveStatus<unknown>['status'], string> = {
   WAITING: '장중 시세·수정일봉 확인 대기',
@@ -50,6 +59,26 @@ const liveLabels: Record<LiveStatus<unknown>['status'], string> = {
 
 const date = (value: string) => value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
 const stats = (value: Stats) => `${value.wins}/${value.n} · 승률 ${value.rate.toFixed(1)}% · 평균 ${value.avg.toFixed(2)}%`
+const kstClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Seoul', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+
+function ScanTime({ value }: { value: string }) {
+  const timestamp = Date.parse(value)
+  return Number.isFinite(timestamp) ? <time dateTime={value}>{kstClock.format(timestamp)}</time> : <>미확인</>
+}
+
+function LiveCoverage({ live }: { live: LiveResponse['data'] }) {
+  const { result, universe } = live
+  if (!result) return null
+  const checked = 'input_count' in result ? result.input_count : result.checked
+  return <>
+    <p>{result.environment === 'real' && result.market === 'UN' ? 'KIS UN 실전' : '시세 출처 미확인'} · {result.day ? date(result.day) : '거래일 미확인'} KST</p>
+    <p>가장 이른 조회 <ScanTime value={result.oldest_observed_at} /> · 집계 <ScanTime value={result.snapshot_time} /></p>
+    <p>당일 조회 시도 {result.attempted ?? '미확인'}/{universe}종목 · 이번 판정 {checked}종목</p>
+    {checked < universe && <p className="formula-incomplete">이번 판정에서 {universe - checked}종목은 자료가 부족하거나 조회 대기 중입니다.</p>}
+  </>
+}
 
 export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onSubscribe: () => void }) {
   const [result, setResult] = useState<Screening | null>(null)
@@ -90,12 +119,15 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
         const next = await response.json()
         if (active) {
           setLive(mode === 'riemann'
-            ? { mode, data: next as LiveStatus<RiemannScreening> }
-            : { mode: 'live', data: next as LiveStatus<Screening> })
+            ? { mode, data: next }
+            : { mode: 'live', data: next })
           setLiveError(false)
         }
       } catch {
-        if (active) setLiveError(true)
+        if (active) {
+          setLive(null)
+          setLiveError(true)
+        }
       } finally {
         current = undefined
       }
@@ -144,11 +176,12 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
   return (
     <section ref={card} id="formula-agent" className="search-rank-card formula-agent-card" aria-labelledby="formula-agent-title" aria-busy={busy}>
       <h2 id="formula-agent-title">수식 에이전트 검색</h2>
-      <p>UN 통합 · 원형 8신호 · 20거래일 성과 검증</p>
+      <p>{mode === 'riemann' ? 'UN 통합 · 리만가설 신호 우량주 · A~T 조건 검증' : 'UN 통합 · 원형 8신호 · 20거래일 성과 검증'}</p>
       {locked ? <button className="section-endpoint-button" type="button" onClick={onSubscribe}>구독 안내</button> : <>
         <div className="formula-mode formula-strategies" role="group" aria-label="전략별 조건검색">
           {strategies.map(item => (
             <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => {
+              if (item.id !== mode) setLive(null)
               setStrategy(item)
               setManual(true)
               setLiveError(false)
@@ -161,6 +194,7 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
         {mode !== 'replay' && <p role="status">{liveError ? '감시 상태를 불러오지 못했습니다.' : live
           ? `${liveLabels[live.status]} · ${live.universe}종목 범위${live.running ? ' · 조회 중' : ''}`
           : '감시 상태 확인 중'}</p>}
+        {live && !liveError && <LiveCoverage live={live} />}
         {mode === 'replay' && <>
           <button className="section-endpoint-button" type="button" disabled={busy} onClick={search}>
             {busy ? '저장 자료 검증 중…' : '수식 에이전트 검색 실행'}
@@ -174,8 +208,10 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
         <p>종가 2봉 신고가 또는 최근 7봉 중 저가 5봉 신고가 · 전환선 하락 후 상승 반전과 기준선 또는 선행스팬 2 상승</p>
       </details>}
       {riemann && !locked && <>
-        <p role="status">기술 판정 {riemann.checked}종목 · 기술 통과 {riemann.technical}종목 · 자료 미확인 {riemann.missing}종목 · 최종 {riemann.rows.length}종목</p>
-        {riemann.rows.length === 0 && <p>검증한 범위에서 최종 후보가 없습니다.</p>}
+        <p role="status">기술 통과 {riemann.technical}종목 · 최종 확인 {riemann.rows.length}종목</p>
+        {riemann.missing > 0 && <p className="formula-incomplete">기술 통과 종목 중 {riemann.missing}종목은 시가총액·체결강도·PBR·신용잔고율 검증이 미완료입니다.</p>}
+        {riemann.rows.length === 0 && riemann.missing === 0 && riemann.checked === live?.universe &&
+          <p>전체 종목을 판정한 결과, 조건을 충족한 종목이 없습니다.</p>}
         {riemann.rows.map(row => <details key={row.code}>
           <summary><strong>{row.name}</strong> <small>{row.code}</small><span>{row.close.toLocaleString('ko-KR')}원 · 체결강도 {row.strength}%</span></summary>
           <p>시가총액 {(row.market_cap / 100_000_000).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}억원 · PBR {row.pbr.toFixed(2)}배 ({row.fiscal_period} 결산) · 신용잔고율 {row.credit_ratio}%</p>
@@ -184,15 +220,15 @@ export function FormulaAgentCard({ locked, onSubscribe }: { locked: boolean; onS
         </details>)}
       </>}
       {shown && !locked && <>
-        <p>{date(shown.day)} · {mode === 'replay' ? '저장 시세' : 'KIS UN 조회'} · 확인 {shown.input_count}종목</p>
-        <p>{formatConditionAsOf(shown.snapshot_time ?? undefined) || '기준 시각 미확인'} · 최근 성과 {date(shown.through)}까지</p>
+        {mode === 'replay' && <p>{date(shown.day)} · 저장 시세 · 확인 {shown.input_count}종목</p>}
+        <p>{mode === 'replay' && `${formatConditionAsOf(shown.snapshot_time ?? undefined) || '기준 시각 미확인'} · `}최근 성과 {date(shown.through)}까지</p>
         <dl className="formula-counts">{([
           ['원형', shown.counts.original], ['최근', shown.counts.recent],
           ['공통', shown.counts.common], ['최종', shown.counts.selected],
         ] as const).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-        {!!shown.archive_missing && <p>기존 성과 자료 미확인 {shown.archive_missing}종목</p>}
-        {shown.counts.selected === 0 && <p>{mode === 'live' && live?.status === 'PARTIAL'
-          ? '현재 검증한 범위에서 최종 후보가 없습니다.' : '선별 조건을 충족한 종목이 없습니다.'}</p>}
+        {!!shown.archive_missing && <p className="formula-incomplete">기존 성과 자료 미확인 {shown.archive_missing}종목</p>}
+        {shown.counts.selected === 0 && <p>{shown.archive_missing || (mode === 'live' && shown.input_count !== live?.universe)
+          ? '자료가 부족해 전체 종목의 선별 결과를 확정할 수 없습니다.' : '선별 조건을 충족한 종목이 없습니다.'}</p>}
         {shown.rows.filter(row => row.selected).map(row => (
           <details key={row.code}>
             <summary><strong>{row.name}</strong> <small>{row.code}</small><span>{stats(row.recent.all)}</span></summary>

@@ -42,7 +42,10 @@ public class FormulaLiveController {
             String state = result == null ? snapshot.status() : "CLOSED".equals(snapshot.status()) ? "CLOSED" : "WAITING";
             return new FormulaLiveMonitor.Status(state, snapshot.universe(), snapshot.running(), null);
         }
-        var strategy = result.path("riemann");
+        var strategy = ((ObjectNode) result.path("riemann")).deepCopy();
+        for (String field : new String[]{"day", "market", "environment", "snapshot_time", "oldest_observed_at", "attempted"}) {
+            if (result.has(field)) strategy.set(field, result.get(field));
+        }
         String state = "CLOSED".equals(snapshot.status()) ? "CLOSED"
             : strategy.path("checked").asInt() == snapshot.universe() && strategy.path("missing").asInt() == 0
                 ? "READY" : "PARTIAL";

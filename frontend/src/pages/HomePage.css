@@ -206,6 +206,8 @@
 .agent-home .agent-condition-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
 .agent-home .formula-agent-card h2 { margin: 0 0 8px; }
 .agent-home .formula-agent-card p { margin: 8px 0; color: #b9c7d8; }
+.agent-home .formula-agent-card time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agent-home .formula-agent-card .formula-incomplete { color: #f2c382; word-break: keep-all; }
 .agent-home .formula-agent-card details { border-top: 1px solid #2c3540; padding: 10px 0; }
 .agent-home .formula-agent-card summary { cursor: pointer; overflow-wrap: anywhere; }
 .agent-home .formula-agent-card summary span { display: block; margin-top: 5px; color: #bed0e3; }

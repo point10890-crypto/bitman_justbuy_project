@@ -3,7 +3,10 @@ package com.bitman.justbuy.service;
 import com.bitman.justbuy.util.KoreanMarketCalendar;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 public class FormulaLiveMonitor {
+    private static final Logger log = LoggerFactory.getLogger(FormulaLiveMonitor.class);
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
     private static final Duration FRESHNESS = Duration.ofMinutes(6);
@@ -40,7 +44,10 @@ public class FormulaLiveMonitor {
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Map<String, List<Bar>> histories = new HashMap<>();
     private final Map<String, Observation> observations = new LinkedHashMap<>();
+    private final Set<String> attempted = new HashSet<>();
+    private final Map<String, String> unavailable = new TreeMap<>();
     private LocalDate session;
+    private int warmCursor;
     private int cursor;
     private volatile Published published;
 
@@ -73,8 +80,12 @@ public class FormulaLiveMonitor {
         }
     }
 
+    ZonedDateTime now() {
+        return ZonedDateTime.now(KST);
+    }
+
     public Status status() {
-        var now = ZonedDateTime.now(KST);
+        var now = now();
         var latest = published;
         boolean sameDay = latest != null && latest.day().equals(now.toLocalDate());
         if (!enabled || !Files.isRegularFile(python) || !Files.isRegularFile(universeFile) || !kis.isAvailable()) {
@@ -89,15 +100,15 @@ public class FormulaLiveMonitor {
         return new Status(state, latest.expected(), running.get(), latest.result());
     }
 
-    @Scheduled(fixedRate = 120_000, initialDelay = 15_000)
+    @Scheduled(cron = "0 1/2 8-15 * * MON-FRI", zone = "Asia/Seoul")
     void scheduledScan() {
-        if (!enabled || !inSession(ZonedDateTime.now(KST)) || !kis.isAvailable()
+        var now = now();
+        if (!enabled || !(inSession(now) || warming(now)) || !kis.isAvailable()
             || !Files.isRegularFile(python) || !Files.isRegularFile(universeFile) || !running.compareAndSet(false, true)) return;
         worker.submit(() -> {
             try { scan(); }
             catch (IOException | RuntimeException failure) {
-                org.slf4j.LoggerFactory.getLogger(FormulaLiveMonitor.class)
-                    .warn("Formula UN scan incomplete ({})", failure.getClass().getSimpleName());
+                log.warn("Formula UN scan incomplete ({})", failure.getClass().getSimpleName());
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -106,67 +117,129 @@ public class FormulaLiveMonitor {
         });
     }
 
-    private void scan() throws IOException, InterruptedException {
-        LocalDate day = LocalDate.now(KST);
+    void scan() throws IOException, InterruptedException {
+        var now = now();
+        LocalDate day = now.toLocalDate();
         LocalDate previous = KoreanMarketCalendar.previousTradingDay(day);
         var universe = universe();
         if (!day.equals(session)) {
             session = day;
+            warmCursor = 0;
             cursor = 0;
             histories.clear();
             observations.clear();
+            attempted.clear();
+            unavailable.clear();
         }
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(95);
+        if (warming(now)) {
+            // Only completed, adjusted UN history. No current prices, attempts or signals
+            // are published here. Revalidate overlapping bars on the first live read.
+            int start = warmCursor;
+            while (warmCursor < universe.size() && deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4)
+                    && warming(now())) {
+                var stock = universe.get(warmCursor++);
+                var page = page(stock.code(), previous, deadline);
+                if (page != null && !page.bars().isEmpty() && previous.format(DAY).equals(page.bars().getFirst().date()))
+                    history(stock.code(), page.bars(), deadline);
+            }
+            if (start != warmCursor) log.info("Formula UN history through={} visited={} cached={}", previous, warmCursor, histories.size());
+            return;
+        }
+        if (!inSession(now)) return;
         for (int visited = 0; visited < universe.size()
                 && deadline - System.nanoTime() > TimeUnit.SECONDS.toNanos(4)
-                && inSession(ZonedDateTime.now(KST)); visited++) {
+                && inSession(now()); visited++) {
             var stock = universe.get(cursor);
             cursor = (cursor + 1) % universe.size();
+            attempted.add(stock.code());
+            unavailable.remove(stock.code());
             var measured = observe(stock, day, previous, deadline);
             if (measured != null) observations.put(stock.code(), measured);
             else observations.remove(stock.code());
         }
-        Instant finish = Instant.now();
-        observations.values().removeIf(row -> row.observed_at().isBefore(finish.minus(FRESHNESS).plusSeconds(25)));
-        if (observations.isEmpty()) return;
-        var result = evaluate(Map.of("day", day.format(DAY), "through", previous.format(DAY),
-            "finished", finish.toString(), "rows", observations.values()));
+        Instant finish = now().toInstant();
+        // Leave enough time for evaluation and the next scheduled publication.
+        observations.values().removeIf(row -> {
+            if (!row.observed_at().isBefore(finish.minus(FRESHNESS).plusSeconds(165))) return false;
+            unavailable.put(row.code(), "STALE");
+            return true;
+        });
+        if (observations.isEmpty()) {
+            published = null;
+            log.warn("Formula UN no current observations day={} attempted={} failures={}", day, attempted.size(), unavailable);
+            return;
+        }
+        var result = (ObjectNode) evaluate(Map.of("day", day.format(DAY), "through", previous.format(DAY),
+            "finished", finish.toString(), "environment", "real", "rows", observations.values()));
         verifyRiemann(result.path("riemann"), day);
         var oldest = observations.values().stream().map(Observation::observed_at).min(Comparator.naturalOrder()).orElseThrow();
+        result.put("oldest_observed_at", oldest.toString()).put("attempted", attempted.size())
+            .put("snapshot_time", now().toInstant().toString());
+        var riemann = result.path("riemann");
+        log.info("Formula UN published day={} snapshot={} oldest={} attempted={} valid={} eight={} archiveMissing={} selected={} riemannChecked={} technical={} missing={} selected={} failures={}",
+            day, result.path("snapshot_time").asText(), oldest, attempted.size(), result.path("input_count"), result.path("counts"),
+            result.path("archive_missing"), result.path("rows").findValuesAsText("code"), riemann.path("checked"),
+            riemann.path("technical"), riemann.path("missing"), riemann.path("rows").findValuesAsText("code"), unavailable);
         published = new Published(day, universe.size(), oldest, result);
     }
 
-    private void verifyRiemann(JsonNode value, LocalDate day) {
-        if (!(value instanceof com.fasterxml.jackson.databind.node.ObjectNode riemann)) return;
+    private void verifyRiemann(JsonNode value, LocalDate day) throws InterruptedException {
+        if (!(value instanceof ObjectNode riemann)) return;
         var candidates = riemann.remove("candidates");
         var rows = riemann.putArray("rows");
         if (candidates == null || !candidates.isArray()) return;
         riemann.put("technical", candidates.size());
-        int missing = 0;
+        var missing = new ArrayList<String>();
+        var verified = new LinkedHashMap<String, ObjectNode>();
+        var recheck = new ArrayList<Observation>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         for (var candidate : candidates) {
-            var result = verifyCandidate(candidate, day, deadline);
-            if (result == null) missing++;
-            else if (result.path("passed").asBoolean()) rows.add(result);
+            String code = candidate.path("code").asText();
+            var result = verifyCandidate(candidate, day, deadline, recheck);
+            if (result == null) missing.add(code);
+            else if (result.path("passed").asBoolean()) verified.put(code, result);
         }
-        riemann.put("missing", missing);
+        if (!recheck.isEmpty()) {
+            JsonNode updated = mapper.createObjectNode();
+            try {
+                updated = evaluate(Map.of("recheck", recheck));
+            } catch (IOException failure) {
+                log.warn("Formula UN technical recheck unavailable ({})", failure.getClass().getSimpleName());
+            }
+            for (var entry : verified.entrySet()) {
+                var latest = updated.path(entry.getKey());
+                if (!latest.path("passed").isBoolean() || !(latest.path("conditions") instanceof ObjectNode checks)) {
+                    missing.add(entry.getKey());
+                } else if (latest.path("passed").asBoolean()) {
+                    for (String key : List.of("A", "G", "S", "T")) checks.put(key, true);
+                    entry.getValue().set("conditions", checks);
+                    rows.add(entry.getValue());
+                }
+            }
+        }
+        if (!missing.isEmpty()) log.info("Formula UN riemann unverified={}", missing);
+        riemann.put("missing", missing.size());
     }
 
-    private JsonNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline) {
+    private ObjectNode verifyCandidate(JsonNode candidate, LocalDate day, long deadline, List<Observation> recheck) {
         String code = candidate.path("code").asText();
-        long close = candidate.path("close").asLong();
-        var observed = Instant.parse(candidate.path("observed_at").asText());
-        var now = ZonedDateTime.now(KST);
-        if (!code.matches("[0-9A-Z]{6}") || close <= 0 || !inSession(now)
-            || observed.isBefore(now.toInstant().minusSeconds(120))
+        var original = observations.get(code);
+        var now = now();
+        if (original == null || !inSession(now) || !day.equals(now.toLocalDate())
+            || original.observed_at().isBefore(now.toInstant().minus(FRESHNESS))
             || deadline - System.nanoTime() <= TimeUnit.SECONDS.toNanos(4)) return null;
 
         var request = Map.of("FID_COND_MRKT_DIV_CODE", "UN", "FID_INPUT_ISCD", code);
         var quote = kis.fetchVerifiedReadOnly("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", request, deadline);
-        if (!"AVAILABLE".equals(quote.status())) return null;
+        if (!"AVAILABLE".equals(quote.status()) || quote.fetchedAt() == null
+            || quote.fetchedAt().isBefore(original.observed_at())) return null;
         var q = quote.body().path("output");
-        if (!code.equals(q.path("stck_shrn_iscd").asText()) || q.path("stck_prpr").asLong() != close
+        if (!code.equals(q.path("stck_shrn_iscd").asText())
             || "Y".equals(q.path("temp_stop_yn").asText())) return null;
+        var bar = refreshedBar(original.bars().getLast(), q);
+        if (bar == null) return null;
+        long close = bar.close();
         var shares = decimal(q.path("lstn_stcn"));
         var credit = decimal(q.path("whol_loan_rmnd_rate"));
         if (shares == null || shares.signum() <= 0 || credit == null) return null;
@@ -215,12 +288,23 @@ public class FormulaLiveMonitor {
         var pbr = BigDecimal.valueOf(close).divide(bps, MathContext.DECIMAL128);
         if (!between(pbr, -10, 10)) return mapper.createObjectNode().put("passed", false);
 
-        var output = (com.fasterxml.jackson.databind.node.ObjectNode) candidate.deepCopy();
-        var conditions = (com.fasterxml.jackson.databind.node.ObjectNode) output.path("conditions");
-        for (String key : List.of("A", "G", "S", "T")) conditions.put(key, true);
-        return output.put("passed", true).put("market_cap", cap).put("strength", strength)
+        var bars = new ArrayList<>(original.bars());
+        bars.set(bars.size() - 1, bar);
+        recheck.add(new Observation(code, original.name(), quote.fetchedAt(), bars));
+        return mapper.createObjectNode().put("code", code).put("name", original.name()).put("close", close)
+            .put("observed_at", quote.fetchedAt().toString())
+            .put("passed", true).put("market_cap", cap).put("strength", strength)
             .put("pbr", pbr).put("fiscal_period", period).put("credit_ratio", credit)
             .put("trade_time", day.atTime(tradeTime).atZone(KST).toInstant().toString());
+    }
+
+    private static Bar refreshedBar(Bar prior, JsonNode quote) {
+        long open = quote.path("stck_oprc").asLong(), high = quote.path("stck_hgpr").asLong();
+        long low = quote.path("stck_lwpr").asLong(), close = quote.path("stck_prpr").asLong();
+        long volume = quote.path("acml_vol").asLong();
+        if (open != prior.open() || low <= 0 || low > prior.low() || high < prior.high()
+            || close < low || close > high || volume < prior.volume()) return null;
+        return new Bar(prior.date(), open, high, low, close, volume);
     }
 
     private static BigDecimal decimal(JsonNode node) {
@@ -246,28 +330,39 @@ public class FormulaLiveMonitor {
 
     private Observation observe(Stock stock, LocalDate day, LocalDate previous, long deadline) {
         Page page = page(stock.code(), day, deadline);
-        if (page == null || page.bars().size() < 2) return null;
+        if (page == null || page.bars().size() < 2) return missing(stock, "CHART");
         Bar forming = page.bars().getFirst();
         var recent = page.bars().subList(1, page.bars().size());
         if (!forming.date().equals(day.format(DAY)) || forming.volume() == 0
-            || !recent.getFirst().date().equals(previous.format(DAY))) return null;
-        var history = histories.get(stock.code());
+            || !recent.getFirst().date().equals(previous.format(DAY))) return missing(stock, "NO_SESSION_BAR");
+        var history = history(stock.code(), recent, deadline);
+        if (history == null) return missing(stock, "HISTORY");
+        var ordered = new ArrayList<>(history.reversed());
+        ordered.add(forming);
+        return new Observation(stock.code(), stock.name(), page.fetchedAt(), ordered);
+    }
+
+    private Observation missing(Stock stock, String reason) {
+        unavailable.put(stock.code(), reason);
+        return null;
+    }
+
+    private List<Bar> history(String code, List<Bar> recent, long deadline) {
+        var history = histories.get(code);
         if (history == null || history.size() < recent.size() || !history.subList(0, recent.size()).equals(recent)) {
             var bars = new ArrayList<>(recent);
             while (bars.size() < HISTORY) {
                 var end = LocalDate.parse(bars.getLast().date(), DAY).minusDays(1);
-                var older = page(stock.code(), end, deadline);
+                var older = page(code, end, deadline);
                 if (older == null) return null;
                 if (older.bars().isEmpty()) break;
                 bars.addAll(older.bars());
             }
             if (bars.size() < 250) return null;
             history = List.copyOf(bars.subList(0, Math.min(bars.size(), HISTORY)));
-            histories.put(stock.code(), history);
+            histories.put(code, history);
         }
-        var ordered = new ArrayList<>(history.reversed());
-        ordered.add(forming);
-        return new Observation(stock.code(), stock.name(), page.fetchedAt(), ordered);
+        return history;
     }
 
     private Page page(String code, LocalDate end, long deadline) {
@@ -295,17 +390,23 @@ public class FormulaLiveMonitor {
         return new Page(bars, response.fetchedAt());
     }
 
-    private JsonNode evaluate(Map<String, ?> payload) throws IOException, InterruptedException {
+    JsonNode evaluate(Map<String, ?> payload) throws IOException, InterruptedException {
         Path input = Files.createTempFile("formula-un-input-", ".json");
         Path output = null;
         Process process = null;
         try {
             output = Files.createTempFile("formula-un-result-", ".json");
             mapper.writeValue(input.toFile(), payload);
-            process = new ProcessBuilder(python.toString(), "-X", "utf8", "-c", program, input.toString(), output.toString())
+            // Windows can split Python source containing embedded quotes passed via -c.
+            // Stdin also preserves the selector's working-directory imports.
+            process = new ProcessBuilder(python.toString(), "-B", "-X", "utf8", "-", input.toString(), output.toString())
                 .directory(root.toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            if (!process.waitFor(25, TimeUnit.SECONDS) || process.exitValue() != 0) throw new IOException("Formula evaluation failed");
+            try (var stdin = process.getOutputStream()) {
+                stdin.write(program.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!process.waitFor(25, TimeUnit.SECONDS)) throw new IOException("Formula evaluation timed out");
+            if (process.exitValue() != 0) throw new IOException("Formula evaluator exit " + process.exitValue());
             return mapper.readTree(output.toFile());
         } finally {
             if (process != null && process.isAlive()) process.destroyForcibly();
@@ -318,6 +419,12 @@ public class FormulaLiveMonitor {
         var time = now.toLocalTime();
         return KoreanMarketCalendar.isTradingDay(now.toLocalDate())
             && !time.isBefore(LocalTime.of(9, 5)) && time.isBefore(LocalTime.of(15, 30));
+    }
+
+    static boolean warming(ZonedDateTime now) {
+        var time = now.toLocalTime();
+        return KoreanMarketCalendar.isTradingDay(now.toLocalDate())
+            && !time.isBefore(LocalTime.of(8, 35)) && time.isBefore(LocalTime.of(9, 3));
     }
 
     @PreDestroy

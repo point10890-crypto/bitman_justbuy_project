@@ -58,7 +58,7 @@ def evaluate(batch, technical_evaluator=None):
                                  selected=True, recent=recent, archive=archive))
     selected.sort(key=lambda row: (-row["recent"]["all"]["rate"], row["code"]))
     return dict(day=batch["day"], through=batch["through"], archive_through=selector.qr.CUTOFF,
-                market="UN", environment="real", snapshot_time=batch["finished"],
+                market="UN", environment=batch["environment"], snapshot_time=batch["finished"],
                 input_count=checked, archive_missing=len(errors),
                 counts=dict(original=len(original), recent=recent_count, common=common_count, selected=len(selected)),
                 rows=selected, riemann=dict(checked=technical_checked, candidates=riemann))
@@ -66,4 +66,14 @@ def evaluate(batch, technical_evaluator=None):
 
 if __name__ == "__main__":
     payload = json.loads(Path(sys.argv[1]).read_bytes())
-    Path(sys.argv[2]).write_text(json.dumps(evaluate(payload, riemann_technical), ensure_ascii=False, allow_nan=False), encoding="utf8")
+    if "recheck" in payload:
+        # The price can move between chart collection and trade verification.
+        # Recompute every technical clause on the exact quoted candle used by A/G/S/T.
+        result = {}
+        for row in payload["recheck"]:
+            checks = riemann_technical(row["bars"])
+            result[row["code"]] = None if checks is None else dict(
+                passed=riemann_passes_technical(checks), conditions=checks)
+    else:
+        result = evaluate(payload, riemann_technical)
+    Path(sys.argv[2]).write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding="utf8")
