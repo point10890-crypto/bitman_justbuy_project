@@ -2,6 +2,7 @@
 
 const { isDeepStrictEqual: equal } = require('node:util')
 const SIZE = 421
+const FRESH_MS = 360000
 const labels = {
   WAITING: '장중 시세·수정일봉 확인 대기',
   UNAVAILABLE: 'KIS UN 감시 환경 미확인',
@@ -39,7 +40,7 @@ function project(combined, eight) {
   return { ...riemann, day, market, environment, snapshot_time, oldest_observed_at, attempted }
 }
 
-function verifyEight(row, shown) {
+function verifyEight(row) {
   const all = row.recent?.all
   const spaced = row.recent?.spaced
   check(row.selected === true, 'UNSELECTED_ROW')
@@ -49,10 +50,9 @@ function verifyEight(row, shown) {
       && Number.isFinite(stats.avg) && stats.avg >= 3, 'EIGHT_PERFORMANCE')
   }
   check(spaced.n <= all.n, 'EIGHT_SPACED_COUNT')
-  check(shown(`${all.wins}/${all.n} · 승률 ${all.rate.toFixed(1)}% · 평균 ${all.avg.toFixed(2)}%`), 'CARD_PERFORMANCE')
 }
 
-function verifyRiemann(row, shown, observed, snapshot, day) {
+function verifyRiemann(row, observed, snapshot, day) {
   const c = row.conditions
   check(row.passed === true && object(c) && [...'ABCDEFGHIJKLMNOPQRST'].every(k => typeof c[k] === 'boolean')
     && [...'ABCDEFGHIJKNOPST'].every(k => c[k]) && (c.L || c.M) && (c.Q || c.R), 'RIEMANN_CONDITIONS')
@@ -63,7 +63,50 @@ function verifyRiemann(row, shown, observed, snapshot, day) {
     && row.fiscal_period < day.slice(0, 6), 'RIEMANN_METRICS')
   const trade = instant(row.trade_time)
   check(dayOf(trade) === day && range(trade, observed - 90000, snapshot), 'RIEMANN_TRADE_TIME')
-  check(shown(`${row.close.toLocaleString('ko-KR')}원 · 체결강도 ${row.strength}%`), 'CARD_TRADE')
+}
+
+// The card and the private notifier must enforce the same final selection gates.
+// This function checks the publication itself without asserting anything about a browser.
+function verifySelection(result, eight, current, live = true) {
+  check(object(result) && Array.isArray(result.rows), 'MISSING_RESULT')
+  const checked = eight ? result.input_count : result.checked
+  const missing = eight ? result.archive_missing : result.missing
+  const { attempted, day, rows } = result
+  check(count(attempted) && attempted > 0 && count(checked, attempted) && count(missing, checked), 'INVALID_COVERAGE')
+  const state = checked === SIZE && missing === 0 ? 'READY' : 'PARTIAL'
+  check(result.environment === 'real' && result.market === 'UN', 'WRONG_SOURCE')
+  const snapshot = instant(result.snapshot_time)
+  const oldest = instant(result.oldest_observed_at)
+  check(day === dayOf(current) && day === dayOf(snapshot) && day === dayOf(oldest)
+    && inSession(oldest) && oldest <= snapshot && snapshot <= current, 'WRONG_SESSION')
+  check(!live || (inSession(current) && current - oldest <= FRESH_MS), 'STALE_SNAPSHOT')
+  check(rows.length <= checked, 'INVALID_COVERAGE')
+  const codes = rows.map(row => row?.code)
+  check(codes.every(code => typeof code === 'string' && /^[A-Z0-9]{6}$/.test(code))
+    && new Set(codes).size === codes.length, 'CARD_CODES')
+  const selected = rows.length
+  let stages
+  if (eight) {
+    const { original, recent, common } = result.counts ?? {}
+    check(count(original, checked) && count(recent, original) && count(common, recent)
+      && count(selected, common) && selected === result.counts.selected && common + missing <= original, 'EIGHT_STAGES')
+    check(typeof result.through === 'string' && /^\d{8}$/.test(result.through) && result.through < day
+      && typeof result.archive_through === 'string' && /^\d{8}$/.test(result.archive_through)
+      && result.archive_through <= result.through, 'EIGHT_HISTORY')
+    stages = { original, recent, common }
+  } else {
+    const { technical } = result
+    check(count(technical, checked) && selected + missing <= technical, 'RIEMANN_STAGES')
+    stages = { technical }
+  }
+  for (const row of rows) {
+    check(typeof row.name === 'string' && !!row.name.trim(), 'CARD_NAME')
+    const observed = instant(row.observed_at)
+    check(range(observed, oldest, snapshot), 'ROW_TIME')
+    if (eight) verifyEight(row)
+    else verifyRiemann(row, observed, snapshot, day)
+  }
+  return { state, checked, missing, attempted, codes, oldest, snapshot, stages, selected }
 }
 
 function verify(mode, payload, dom, expected, now) {
@@ -89,55 +132,33 @@ function verify(mode, payload, dom, expected, now) {
   check(object(result) && object(expected.result) && Array.isArray(result.rows), 'MISSING_RESULT')
   check(result.snapshot_time === expected.result.snapshot_time, 'SNAPSHOT_MISMATCH')
   check(equal(result, project(expected.result, eight)), 'ENDPOINT_MISMATCH')
-  const checked = eight ? result.input_count : result.checked
-  const missing = eight ? result.archive_missing : result.missing
-  const { attempted, day, rows } = result
-  check(count(attempted) && attempted > 0 && count(checked, attempted) && count(missing, checked), 'INVALID_COVERAGE')
   const live = expected.status !== 'CLOSED'
-  const state = checked === SIZE && missing === 0 ? 'READY' : 'PARTIAL'
+  const { state, checked, missing, attempted, codes, oldest, snapshot, stages, selected } =
+    verifySelection(result, eight, instant(now), live)
   check(live ? ['PARTIAL', 'READY'].includes(expected.status) && status === state && (!eight || expected.status === status)
     : status === 'CLOSED', 'STATE_MISMATCH')
-  check(result.environment === 'real' && result.market === 'UN', 'WRONG_SOURCE')
-  const current = instant(now)
-  const snapshot = instant(result.snapshot_time)
-  const oldest = instant(result.oldest_observed_at)
-  check(day === dayOf(current) && day === dayOf(snapshot) && day === dayOf(oldest)
-    && inSession(oldest) && oldest <= snapshot && snapshot <= current, 'WRONG_SESSION')
-  check(!live || (inSession(current) && current - oldest <= 360000), 'STALE_SNAPSHOT')
   check(equal(dom.times, [result.oldest_observed_at, result.snapshot_time])
-    && shown(`KIS UN 실전 · ${dateLabel(day)} KST`)
+    && shown(`KIS UN 실전 · ${dateLabel(result.day)} KST`)
     && shown(`가장 이른 조회 ${timeOf(oldest)} · 집계 ${timeOf(snapshot)}`), 'CARD_CLOCK')
   check(shown(`당일 조회 시도 ${attempted}/421종목 · 이번 판정 ${checked}종목`)
     && (checked === SIZE || shown(`이번 판정에서 ${SIZE - checked}종목`)), 'CARD_COVERAGE')
-
-  const codes = rows.map(row => row?.code)
-  check(codes.every(code => typeof code === 'string' && /^[A-Z0-9]{6}$/.test(code))
-    && new Set(codes).size === codes.length && equal(codes, dom.codes), 'CARD_CODES')
-  const selected = rows.length
-  let stages
+  check(equal(codes, dom.codes), 'CARD_CODES')
   if (eight) {
-    const { original, recent, common } = result.counts ?? {}
-    check(count(original, checked) && count(recent, original) && count(common, recent)
-      && count(selected, common) && selected === result.counts.selected && common + missing <= original, 'EIGHT_STAGES')
-    check(equal(dom.counts, [original, recent, common, selected]) && !shown('기술 통과')
+    check(equal(dom.counts, [stages.original, stages.recent, stages.common, selected]) && !shown('기술 통과')
       && (!missing || shown(`기존 성과 자료 미확인 ${missing}종목`)), 'CARD_STAGES')
-    check(typeof result.through === 'string' && /^\d{8}$/.test(result.through) && result.through < day
-      && typeof result.archive_through === 'string' && /^\d{8}$/.test(result.archive_through)
-      && result.archive_through <= result.through && shown(`최근 성과 ${dateLabel(result.through)}까지`), 'EIGHT_HISTORY')
-    stages = { original, recent, common }
+    check(shown(`최근 성과 ${dateLabel(result.through)}까지`), 'EIGHT_HISTORY')
   } else {
-    const { technical } = result
-    check(count(technical, checked) && selected + missing <= technical, 'RIEMANN_STAGES')
-    check(!dom.counts.length && !shown('최근 성과') && shown(`기술 통과 ${technical}종목 · 최종 확인 ${selected}종목`)
+    check(!dom.counts.length && !shown('최근 성과') && shown(`기술 통과 ${stages.technical}종목 · 최종 확인 ${selected}종목`)
       && (!missing || shown(`기술 통과 종목 중 ${missing}종목`)), 'CARD_STAGES')
-    stages = { technical }
   }
-  for (const row of rows) {
-    check(typeof row.name === 'string' && !!row.name.trim() && shown(row.name), 'CARD_NAME')
-    const observed = instant(row.observed_at)
-    check(range(observed, oldest, snapshot), 'ROW_TIME')
-    if (eight) verifyEight(row, shown)
-    else verifyRiemann(row, shown, observed, snapshot, day)
+  for (const row of result.rows) {
+    check(shown(row.name), 'CARD_NAME')
+    if (eight) {
+      const all = row.recent.all
+      check(shown(`${all.wins}/${all.n} · 승률 ${all.rate.toFixed(1)}% · 평균 ${all.avg.toFixed(2)}%`), 'CARD_PERFORMANCE')
+    } else {
+      check(shown(`${row.close.toLocaleString('ko-KR')}원 · 체결강도 ${row.strength}%`), 'CARD_TRADE')
+    }
   }
   return { status, checked, missing, attempted, codes, snapshot: result.snapshot_time, ...stages, selected,
     liveHit: status === 'READY' && selected > 0 }
@@ -145,3 +166,4 @@ function verify(mode, payload, dom, expected, now) {
 
 module.exports = verify
 module.exports.verify = verify
+Object.assign(module.exports, { SIZE, FRESH_MS, project, verifySelection, instant, dateLabel, dayOf, timeOf, inSession })
