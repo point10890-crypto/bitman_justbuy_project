@@ -55,6 +55,12 @@ public class FormulaLiveMonitor {
     private int warmCursor;
     private int cursor;
     private volatile Published published;
+    private FormulaHistoryService history;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setHistory(FormulaHistoryService history) {
+        this.history = history;
+    }
     private Instant lastRecovery;
     private volatile Diagnostics diagnostics = new Diagnostics("IDLE", null, null, 0, 0, 0, 0, 0, Map.of());
 
@@ -256,6 +262,17 @@ public class FormulaLiveMonitor {
             day, result.path("snapshot_time").asText(), oldest, attempted.size(), result.path("input_count"), result.path("counts"),
             result.path("archive_missing"), result.path("rows").findValuesAsText("code"), riemann.path("checked"),
             riemann.path("technical"), riemann.path("missing"), riemann.path("rows").findValuesAsText("code"), unavailable);
+        if (history != null) {
+            var quotes = new HashMap<String, FormulaHistoryService.Quote>();
+            observations.forEach((code, row) -> quotes.put(code, new FormulaHistoryService.Quote(
+                row.name(), row.observed_at(), row.bars().getLast().close())));
+            try {
+                history.capture(day, result, quotes);
+            } catch (RuntimeException failure) {
+                cycle.record("HISTORY_WRITE");
+                log.warn("Formula history write failed ({})", failure.getClass().getSimpleName());
+            }
+        }
         published = new Published(day, universe.size(), oldest, result);
         return "PUBLISHED";
     }

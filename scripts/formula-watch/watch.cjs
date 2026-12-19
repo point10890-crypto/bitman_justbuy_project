@@ -4,7 +4,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: pause } = require('node:timers/promises')
-const { verify, strategyUrl } = require('./verify.cjs')
+const { verify, verifyHistory, includesSnapshot, ProbeError, strategyUrl } = require('./verify.cjs')
 const root = path.dirname(__dirname)
 const inbox = path.join(root, 'inbox')
 const reports = path.join(root, 'reports')
@@ -13,14 +13,18 @@ const api = 'https://api.bit-man.net'
 const base = api + '/api/analysis/formula-agent/'
 const me = api + '/api/auth/me'
 const strategies = ['riemann', 'eight-signal']
-const reads = new Set([me, ...strategies.map(s => base + s)])
+const dates = { today: '오늘 누적', previous: '이전 거래일' }
+const historyUrl = (mode, query) => base + mode + '/history' + (query ? '?date=' + query : '')
+const reads = new Set([me, ...strategies.flatMap(mode => [
+  base + mode, historyUrl(mode), ...Object.keys(dates).map(query => historyUrl(mode, query)),
+])])
 const day = date => new Date(date.getTime() + 9 * 3600000).toISOString().slice(0, 10)
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const now = () => new Date().toISOString()
-function fail(code) { throw new Error(code) }
+function fail(code) { throw new ProbeError(code) }
 function reason(error, stage) {
   // Never write URLs, request/response bodies, tokens, raw exception strings or browser traces.
-  return /^[A-Z][A-Z0-9_]{1,60}$/.test(error?.message) ? error.message : stage
+  return error instanceof ProbeError && /^[A-Z][A-Z0-9_]{1,60}$/.test(error.message) ? error.message : stage
 }
 function save(target, value) {
   fs.writeFileSync(target + '.tmp', JSON.stringify(value) + '\n')
@@ -39,10 +43,16 @@ function report(record) {
   }
 }
 
+function probeRead(url) {
+  if (reads.has(url)) return true
+  const date = url.match(/\?date=(\d{4}-\d\d-\d\d)$/)?.[1]
+  return !!date && strategies.some(mode => historyUrl(mode, date) === url)
+}
+
 function networkAllowed(method, url) {
   if (method !== 'GET') return false
   const target = new URL(url)
-  return reads.has(url) || (target.origin === ui && !target.pathname.startsWith('/api/'))
+  return probeRead(url) || (target.origin === ui && !target.pathname.startsWith('/api/'))
 }
 
 async function checkPage(browser, job) {
@@ -50,7 +60,7 @@ async function checkPage(browser, job) {
     viewport: { width: 390, height: 844 }, locale: 'ko-KR', timezoneId: 'Asia/Seoul',
     serviceWorkers: 'block', acceptDownloads: false,
   })
-  // The site only sees a placeholder. Attach the short-lived grant to the three
+  // The site only sees a placeholder. Attach the short-lived grant to the exact
   // permitted requests in transit. No dashboard refresh, replay, AI or order calls.
   const marker = 'formula-card-probe'
   await context.addInitScript(({ origin, marker }) => {
@@ -59,20 +69,65 @@ async function checkPage(browser, job) {
   await context.route('**/*', async route => {
     const req = route.request()
     if (!networkAllowed(req.method(), req.url())) return route.abort()
-    if (!reads.has(req.url())) return route.continue()
+    if (!probeRead(req.url())) return route.continue()
     if (req.headers().authorization !== 'Bearer ' + marker) return route.abort()
     return route.continue({ headers: { ...req.headers(), authorization: 'Bearer ' + job.token } })
   })
   const page = await context.newPage()
   page.setDefaultTimeout(9500)
   const card = page.locator('#formula-agent')
+  const history = card.locator('.formula-history')
   const checks = {}
-  async function capture(mode, poll = false) {
-    const [response] = await Promise.all([
-      page.waitForResponse(r => r.url() === base + mode && r.request().method() === 'GET',
-        { timeout: poll ? 40000 : 12000 }),
-      poll ? Promise.resolve() : card.locator('button').filter({ hasText: 'GET /api/analysis/formula-agent/' + mode }).click(),
+  const responseFor = (url, timeout) =>
+    page.waitForResponse(r => r.url() === url && r.request().method() === 'GET', { timeout })
+  async function captureHistory(mode, query = '') {
+    const response = await responseFor(historyUrl(mode, query), query ? 5000 : 12000)
+      .catch(() => fail('CARD_HISTORY_REQUEST'))
+    if (response.status() !== 200) fail('STRATEGY_HTTP_' + response.status())
+    const received = now()
+    const payload = await response.json().catch(() => fail('CARD_HISTORY_JSON'))
+    let last = 'CARD_HISTORY_RENDER'
+    for (let i = 0; i < 20; i++) {
+      const dom = await history.evaluate(el => {
+        const buttons = Array.from(el.querySelectorAll('button')).filter(b => b.getClientRects().length)
+        const input = el.querySelector('input[type=date]')
+        return {
+          strategy: el.dataset.strategy, date: el.dataset.date, state: el.dataset.state,
+          text: el.innerText, input: input?.value,
+          controls: !!input?.getClientRects().length &&
+            ['오늘 누적', '이전 거래일'].every(name => buttons.some(b => b.innerText.trim() === name)),
+          rows: Array.from(el.querySelectorAll('[data-history-code]')).map(row => {
+            const summary = row.querySelector('summary')
+            return { code: row.dataset.historyCode, text: summary?.getClientRects().length ? summary.innerText : '',
+              change: summary?.querySelector('b')?.innerText }
+          }),
+          fits: el.scrollWidth <= el.clientWidth + 1 && el.clientWidth > 0,
+        }
+      })
+      if (!dom.fits) fail('CARD_HISTORY_OVERFLOW')
+      try { return { summary: verifyHistory(mode, payload, dom, received, query), payload } }
+      catch (e) { last = reason(e, 'CARD_HISTORY_MISMATCH') }
+      await pause(100)
+    }
+    fail(last)
+  }
+  async function selectDate(mode, query) {
+    const [result] = await Promise.all([
+      captureHistory(mode, query),
+      dates[query] ? history.getByRole('button', { name: dates[query], exact: true }).click()
+        : history.getByLabel('조회 날짜', { exact: true }).fill(query),
     ])
+    return result
+  }
+  async function stored(mode, live, result) {
+    if (includesSnapshot(live, result.payload)) return result
+    // A scan can complete between the history GET and the live GET.
+    const retry = await selectDate(mode, 'today')
+    if (!includesSnapshot(live, retry.payload)) fail('CARD_HISTORY_MISSING')
+    return retry
+  }
+  async function capture(mode, poll = false) {
+    const response = await responseFor(base + mode, poll ? 40000 : 12000)
     if (response.status() !== 200) fail('STRATEGY_HTTP_' + response.status())
     const payload = await response.json()
     const received = now()
@@ -80,10 +135,10 @@ async function checkPage(browser, job) {
     let last = 'CARD_RENDER'
     for (let i = 0; i < 26; i++) {
       const dom = await card.evaluate(el => {
-        const all = s => Array.from(el.querySelectorAll(s))
+        const all = s => Array.from(el.querySelectorAll(s)).filter(e => !e.closest('.formula-history'))
         return {
           active: el.querySelector('button[aria-pressed=true] code')?.innerText,
-          text: el.innerText,
+          text: all(':scope > *').map(e => e.innerText).join('\n'),
           codes: all('summary small').filter(e => e.getClientRects().length).map(e => e.innerText.trim()),
           counts: all('.formula-counts dd').map(e => Number(e.innerText)),
           times: all('time').map(e => e.dateTime),
@@ -115,11 +170,34 @@ async function checkPage(browser, job) {
   const active = card.locator('button[aria-pressed=true] code')
   if ((await active.innerText()).trim() !== 'GET /api/analysis/formula-agent/' + job.poll) fail('CARD_DEEP_LINK')
   await card.getByRole('status').filter({ hasText: '421종목 범위' }).first().waitFor({ state: 'visible' })
-  for (const mode of strategies) checks[mode] = await capture(mode)
-  if (job.poll === 'riemann') checks.riemann = await capture('riemann')
+  // Always switch tabs. An in-flight request from the deep link cannot satisfy
+  // the first pair of waits, and the last tab stays active for the timer check.
+  let linkedHistory
+  for (const mode of [strategies.find(s => s !== job.poll), job.poll]) {
+    const [live, initial] = await Promise.all([
+      capture(mode), captureHistory(mode),
+      card.locator('.formula-strategies button').filter({ hasText: 'GET /api/analysis/formula-agent/' + mode }).click(),
+    ])
+    const checked = await stored(mode, live, initial)
+    if (mode === job.poll) linkedHistory = checked
+    checks[mode] = { ...live, history: checked.summary }
+    if (live.status === 'CLOSED') {
+      const byDate = {}
+      for (const query of ['today', initial.payload.previousTradingDay, 'previous']) {
+        const result = await selectDate(mode, query)
+        byDate[dates[query] ? query : 'calendar'] = result.summary
+      }
+      const expected = byDate.today.status === 'CLOSED' ? byDate.previous : byDate.today
+      if (initial.summary.date !== expected.date) fail('CARD_HISTORY_DEFAULT')
+      checks[mode].byDate = byDate
+    } else if (live.status !== 'UNAVAILABLE' && initial.summary.date !== day(new Date(live.received))) {
+      fail('CARD_HISTORY_DEFAULT')
+    }
+  }
   // Observe the application's own timer, not a test-triggered refresh.
   const polled = await capture(job.poll, true)
-  return { checks, linked: job.poll, polled: { mode: job.poll, ...polled } }
+  const current = await stored(job.poll, polled, linkedHistory)
+  return { checks, linked: job.poll, polled: { mode: job.poll, ...polled, history: current.summary } }
 }
 
 async function runAttempt(job, index) {

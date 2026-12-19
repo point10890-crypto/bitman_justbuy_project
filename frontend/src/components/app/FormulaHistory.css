@@ -1,0 +1,75 @@
+.formula-history {
+  container-type: inline-size;
+  margin-top: 14px;
+  padding-top: 16px;
+  border-top: 1px solid #3b4656;
+  color: #b9c9dc;
+  font-size: 13px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.formula-history .fh-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.formula-history .fh-heading { margin-bottom: 12px; color: #ffe29a; font-size: 14px; }
+.formula-history h3 { color: #f3f6fb; font-size: 16px; font-weight: 700; margin: 0; }
+.formula-history button, .formula-history input {
+  color-scheme: dark;
+  min-height: 44px;
+  min-width: 0;
+  font: inherit;
+  font-weight: 600;
+  color: #dde8f5;
+  background: #111923;
+  border: 1px solid #3b4959;
+  border-radius: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.formula-history .fh-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(10.5rem, 1.3fr);
+  gap: 6px;
+}
+.formula-history input { width: 100%; box-sizing: border-box; }
+.formula-history .fh-days { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; margin-top: 4px; }
+.formula-history .fh-days button { padding: 0 5px; min-width: 44px; background: transparent; border-color: transparent; }
+.formula-history .fh-days button[aria-current=true] { text-decoration: underline; text-underline-offset: 4px; color: #ffe29a; }
+.formula-history .fh-filters button[aria-current=true] { color: #ffe29a; border-color: #d8b957; background: #2d281b; }
+.formula-history button:hover { border-color: #859bb3; }
+.formula-history :focus-visible { outline: 2px solid #ffe29a; outline-offset: 2px; }
+.formula-history .fh-note { margin: 8px 0; }
+.formula-history .fh-warn { color: #f2c382; }
+.formula-history summary .fh-line:first-child { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.formula-history summary strong, .formula-history summary b { color: #f2f6fa; font-size: 16px; }
+.formula-history .fh-price { margin-left: auto; }
+.formula-history bdi { color: #a3b7cc; font-size: 12px; font-weight: 500; }
+.formula-history .fh-line .fh-up { color: #ff8a84; }
+.formula-history .fh-line .fh-down { color: #80baff; }
+.formula-history summary { list-style: none; cursor: pointer; }
+.formula-history summary::-webkit-details-marker { display: none; }
+.formula-history .fh-line + .fh-line { margin-top: 4px; }
+.formula-history .fh-reason { color: #ffe29a; margin-left: auto; }
+.formula-history .fh-reason::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px 3px 7px;
+  transform: rotate(45deg);
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+}
+.formula-history details[open] .fh-reason::after { transform: rotate(225deg); margin-bottom: 0; }
+.formula-history .fh-evidence { margin-top: 8px; padding: 10px; border-radius: 8px; background: #111923; }
+.formula-history .fh-evidence div { margin-bottom: 5px; color: #dee8f2; }
+@container (max-width: 365px) {
+  .formula-history .fh-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .formula-history input { grid-column: 1 / -1; text-align: center; font-size: 16px; }
+}

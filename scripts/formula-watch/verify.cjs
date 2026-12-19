@@ -24,8 +24,11 @@ const dayOf = ms => seoul(ms).slice(0, 10).replaceAll('-', '')
 const timeOf = ms => seoul(ms).slice(11, 19)
 const inSession = ms => timeOf(ms) >= '09:05:00' && timeOf(ms) < '15:30:00'
 
+// Only diagnostics issued by the probe itself may be included in reports.
+class ProbeError extends Error {}
+
 function check(ok, reason) {
-  if (!ok) throw new Error(reason)
+  if (!ok) throw new ProbeError(reason)
 }
 
 function instant(value) {
@@ -168,7 +171,72 @@ function verify(mode, payload, dom, expected, now) {
     liveHit: status === 'READY' && selected > 0 }
 }
 
+function verifyHistory(mode, payload, dom, now, query = '') {
+  check(['eight-signal', 'riemann'].includes(mode) && payload?.strategy === mode && dom?.strategy === mode,
+    'CARD_HISTORY_STRATEGY')
+  const { today, previousTradingDay, date, marketDay, status, scans, rows } = payload
+  const recorded = status === 'RECORDED' || status === 'PARTIAL'
+  check(recorded || status === 'NO_RECORD' || status === 'CLOSED', 'CARD_HISTORY_UNAVAILABLE')
+  check(today === dateLabel(dayOf(instant(now))) && /^\d{4}-\d\d-\d\d$/.test(previousTradingDay)
+    && previousTradingDay < today && (date === today || date === previousTradingDay)
+    && marketDay === (status !== 'CLOSED') && dom.date === date && dom.input === date
+    && (query === 'today' ? date === today : marketDay && (!query || date === previousTradingDay))
+    && (!query || ['today', 'previous', date].includes(query)), 'CARD_HISTORY_DATE')
+  check(dom.state === status && dom.controls && typeof dom.text === 'string', 'CARD_HISTORY_DISPLAY')
+  const shown = value => compact(dom.text).includes(compact(value))
+  check(shown((mode === 'riemann' ? '리만가설' : '8신호') + ' 검출 이력')
+    && (recorded ? shown(date + ' · 감시 ' + scans + '회')
+      : shown(status === 'CLOSED' ? '휴장일입니다' : '저장된 감시 기록이 없습니다')), 'CARD_HISTORY_DISPLAY')
+  check(count(scans, Number.MAX_SAFE_INTEGER) && Array.isArray(rows) && rows.length <= SIZE
+    && Array.isArray(dom.rows) && rows.length === dom.rows.length && (recorded || (!scans && !rows.length))
+    && (status !== 'RECORDED' || scans > 0), 'CARD_HISTORY_COUNT')
+  const seen = new Set()
+  let priced = 0
+  for (const [index, row] of rows.entries()) {
+    const line = dom.rows[index]
+    check(typeof row?.code === 'string' && /^[A-Z0-9]{6}$/.test(row.code) && !seen.has(row.code)
+      && line?.code === row.code && typeof line.text === 'string', 'CARD_HISTORY_CODES')
+    seen.add(row.code)
+    const text = compact(line.text)
+    check(typeof row.name === 'string' && row.name.trim() && text.includes(compact(row.name) + row.code)
+      && count(row.hits, scans) && row.hits > 0 && dateLabel(dayOf(instant(row.firstAt))) === date
+      && text.includes('최초' + timeOf(instant(row.firstAt)) + '·' + row.hits + '회검출'), 'CARD_HISTORY_ROW')
+    const { firstPrice, price, returnPct } = row
+    check(Number.isSafeInteger(firstPrice) && firstPrice > 0, 'CARD_HISTORY_PRICE')
+    let prices = firstPrice.toLocaleString('ko-KR') + '원'
+    let change = '시세 대기'
+    if (price === null) {
+      check(returnPct === null && !line.text.includes('→'), 'CARD_HISTORY_PRICE')
+    } else {
+      check(Number.isSafeInteger(price) && price > 0 && Number.isFinite(returnPct)
+        && Math.abs(returnPct - (price - firstPrice) * 100 / firstPrice) <= 0.00500001, 'CARD_HISTORY_RETURN')
+      prices += '→' + price.toLocaleString('ko-KR') + '원'
+      change = (returnPct > 0 ? '+' : '') + returnPct.toFixed(2) + '%'
+      priced++
+    }
+    check(text.includes('회검출' + prices) && line.change === change, 'CARD_HISTORY_PRICE')
+  }
+  return { status, date, scans, selected: rows.length, priced }
+}
+
+// The two requests may straddle a scan. A matching code from an earlier
+// observation is insufficient: its hit interval must cover this publication.
+function includesSnapshot(live, history) {
+  if (!live.snapshot || live.status === 'CLOSED') return true
+  const at = instant(live.snapshot)
+  if (history.date !== dateLabel(dayOf(at)) || !['RECORDED', 'PARTIAL'].includes(history.status)
+    || !history.scans || !history.lastScanAt || instant(history.lastScanAt) < at) return false
+  const hits = new Map(history.rows.map(row => [row.code, row]))
+  return live.codes.every(code => {
+    const row = hits.get(code)
+    return !!row && instant(row.firstAt) <= at && instant(row.lastAt) >= at
+  })
+}
+
 module.exports = verify
 module.exports.verify = verify
+module.exports.verifyHistory = verifyHistory
+module.exports.includesSnapshot = includesSnapshot
+module.exports.ProbeError = ProbeError
 module.exports.strategyUrl = strategyUrl
 Object.assign(module.exports, { SIZE, FRESH_MS, project, verifySelection, instant, dateLabel, dayOf, timeOf, inSession })

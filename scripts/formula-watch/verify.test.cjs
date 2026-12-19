@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { verify } = require('./verify.cjs')
+const { verify, verifyHistory, includesSnapshot } = require('./verify.cjs')
 const now = '2026-12-21T09:07:00+09:00'
 const oldest = '2026-12-21T00:05:01.555111Z'
 const snapshot = '2026-12-21T00:06:20.764Z'
@@ -144,5 +144,118 @@ test('rejects any failed mandatory Riemann clause, metric or stale trade', () =>
     const { payload, run } = fixture('riemann')
     Object.assign(payload.result.rows[0], change)
     assert.throws(run, /RIEMANN_METRICS|RIEMANN_TRADE_TIME/)
+  }
+})
+
+function historyFixture(strategy = 'eight-signal') {
+  const date = '2026-12-21'
+  const row = { code: '00001A', name: '예시주', firstPrice: 10000, price: 10123, returnPct: 1.23,
+    firstAt: oldest, lastAt: snapshot, hits: 2 }
+  const payload = { strategy, today: date, previousTradingDay: '2026-12-18', date, marketDay: true,
+    status: 'RECORDED', scans: 3, rows: [row] }
+  const name = strategy === 'riemann' ? '리만가설' : '8신호'
+  const dom = { strategy, date, state: payload.status, controls: true, input: date,
+    text: name + ' 검출 이력\n2026-12-21 · 감시 3회', rows: [
+    { code: row.code, change: '+1.23%', text: '예시주 00001A\n최초 09:05:01 · 2회 검출\n10,000원 → 10,123원' },
+  ] }
+  return { payload, dom, run: (at = now, query = '') => verifyHistory(strategy, payload, dom, at, query) }
+}
+
+test('both strategies verify intraday, after the close and on weekends without saving stock details', () => {
+  for (const mode of ['eight-signal', 'riemann']) {
+    const { payload, dom, run } = historyFixture(mode)
+    const summary = { status: 'RECORDED', date: payload.date, scans: 3, selected: 1, priced: 1 }
+    assert.deepEqual(run(), summary)
+    assert.deepEqual(run('2026-12-21T19:00:00+09:00'), summary)
+    payload.today = '2026-12-26'
+    payload.previousTradingDay = dom.input = dom.date = payload.date = summary.date = '2026-12-24'
+    dom.text = dom.text.replace('12-21', '12-24')
+    payload.rows[0].firstAt = '2026-12-24T00:05:01Z'
+    assert.deepEqual(run('2026-12-25T15:01:00Z'), summary)
+    assert.deepEqual(run('2026-12-25T15:01:00Z', 'previous'), summary)
+    assert.deepEqual(run('2026-12-25T15:01:00Z', '2026-12-24'), summary)
+    assert.throws(() => run('2026-12-25T15:01:00Z', '2026-12-23'), /CARD_HISTORY_DATE/)
+    assert.throws(() => run('2026-12-25T15:01:00Z', 'today'), /CARD_HISTORY_DATE/)
+    payload.date = dom.date = dom.input = payload.today
+    payload.marketDay = false
+    payload.status = dom.state = 'CLOSED'
+    payload.scans = 0
+    payload.rows = dom.rows = []
+    dom.text += ' 휴장일입니다'
+    assert.equal(run('2026-12-25T15:01:00Z', 'today').status, 'CLOSED')
+    assert.throws(() => run('2026-12-25T15:01:00Z'), /CARD_HISTORY_DATE/)
+  }
+})
+
+test('fresh snapshots must be persisted even on zero detections, and each hit must cover the live scan', () => {
+  const { payload } = historyFixture()
+  const live = { status: 'READY', snapshot: '2026-12-21T00:06:20.764998143Z', codes: ['00001A'] }
+  payload.lastScanAt = snapshot
+  assert.ok(includesSnapshot(live, payload))
+  assert.ok(includesSnapshot(live, { ...payload, status: 'PARTIAL', lastScanAt: now }))
+  assert.equal(includesSnapshot(live, { ...payload, rows: [] }), false)
+  assert.equal(includesSnapshot(live, { ...payload, lastScanAt: oldest }), false)
+  assert.equal(includesSnapshot(live, { ...payload, date: '2026-12-18' }), false)
+  const missing = { ...payload, rows: [], lastScanAt: null, scans: 0, status: 'NO_RECORD' }
+  assert.equal(includesSnapshot({ ...live, codes: [] }, missing), false)
+  assert.equal(includesSnapshot({ ...live, status: 'PARTIAL' }, missing), false)
+  assert.ok(includesSnapshot({ ...live, status: 'CLOSED' }, missing))
+  assert.ok(includesSnapshot({ status: 'WAITING', snapshot: null }, missing))
+  payload.rows[0].lastAt = oldest
+  assert.equal(includesSnapshot(live, payload), false)
+})
+
+test('partial with a pending quote, complete zero and no record remain distinct', () => {
+  const { payload, dom, run } = historyFixture()
+  payload.status = dom.state = 'PARTIAL'
+  Object.assign(payload.rows[0], { price: null, returnPct: null })
+  dom.rows[0].text = dom.rows[0].text.split(' →')[0]
+  dom.rows[0].change = '시세 대기'
+  assert.deepEqual(run(), { status: 'PARTIAL', date: payload.date, scans: 3, selected: 1, priced: 0 })
+  dom.rows[0].change = '0.00%'
+  assert.throws(run, /CARD_HISTORY/)
+  dom.rows = payload.rows = []
+  dom.state = payload.status = 'RECORDED'
+  assert.equal(run().selected, 0)
+  dom.state = payload.status = 'NO_RECORD'
+  dom.text += ' 저장된 감시 기록이 없습니다'
+  payload.scans = 0
+  assert.equal(run().status, 'NO_RECORD')
+  dom.state = payload.status = 'UNAVAILABLE'
+  assert.throws(run, /CARD_HISTORY_UNAVAILABLE/)
+})
+
+test('signed losses and unchanged prices are verified to two decimals', () => {
+  for (const [price, returnPct, change] of [[9820, -1.8, '-1.80%'], [10000, 0, '0.00%']]) {
+    const { payload, dom, run } = historyFixture()
+    Object.assign(payload.rows[0], { price, returnPct })
+    const line = dom.rows[0]
+    line.change = change
+    line.text = line.text.replace('10,123원', price.toLocaleString('ko-KR') + '원')
+    assert.equal(run().priced, 1)
+    line.text = line.text.replace('10,000원', '110,000원')
+    assert.throws(run, /CARD_HISTORY_PRICE/)
+  }
+})
+
+test('history rejects wrong tab/date, partial rendering, duplicates, wrong price or signed return and invalid math', () => {
+  for (const change of [
+    f => { f.dom.strategy = 'riemann' },
+    f => { f.payload.strategy = 'riemann' },
+    f => { f.dom.state = 'NO_RECORD' },
+    f => { f.dom.controls = false },
+    f => { f.dom.date = f.payload.date = '2026-12-10' },
+    f => { f.dom.date = '2026-12-18' },
+    f => { f.dom.rows = [] },
+    f => { f.dom.rows.push(f.dom.rows[0]); f.payload.rows.push(f.payload.rows[0]) },
+    f => { f.dom.rows[0].code = '000002' },
+    f => { f.dom.rows[0].text = f.dom.rows[0].text.replace('예시주', '다른주') },
+    f => { f.dom.rows[0].text = f.dom.rows[0].text.replace('10,123원', '10,124원') },
+    f => { f.dom.rows[0].change = '-1.23%' },
+    f => { f.payload.rows[0].returnPct = 2; f.dom.rows[0].change = '+2.00%' },
+  ]) {
+    const f = historyFixture()
+    change(f)
+    assert.throws(f.run, /CARD_HISTORY/)
   }
 })

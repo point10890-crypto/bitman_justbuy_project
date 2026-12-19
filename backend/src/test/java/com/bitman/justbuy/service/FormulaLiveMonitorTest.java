@@ -78,6 +78,8 @@ class FormulaLiveMonitorTest {
                 return result;
             }
         };
+        var history = mock(FormulaHistoryService.class);
+        monitor.setHistory(history);
         when(kis.fetchVerifiedReadOnly(anyString(), anyString(), anyMap(), anyLong())).thenAnswer(call -> {
             String tr = call.getArgument(1);
             Map<String, String> params = call.getArgument(2);
@@ -114,6 +116,7 @@ class FormulaLiveMonitorTest {
             assertThat(chartReads.getAndSet(0)).isEqualTo(421 * 8);
             assertThat(monitor.diagnostics().phase()).isEqualTo("WARMED");
             assertThat(monitor.status().result()).isNull();
+            verifyNoInteractions(history);
             monitor.time = OPEN;
             assertThat(monitor.status().status()).isEqualTo("WAITING");
             monitor.scan();
@@ -129,17 +132,28 @@ class FormulaLiveMonitorTest {
             assertThat(row.path("close").asInt()).isEqualTo(10200);
             assertThat(row.path("pbr").asDouble()).isEqualTo(2);
             assertThat(row.path("conditions").fieldNames()).toIterable().containsExactlyInAnyOrder("A","B","G","S","T");
+            // Preserve the original chart prices separately from Riemann's later 10,200 re-quote.
+            var quotes = new HashMap<String, FormulaHistoryService.Quote>();
+            for (int i = 1; i <= 421; i++) {
+                quotes.put("%06d".formatted(i), new FormulaHistoryService.Quote("test" + i, OPEN.toInstant(), 10100));
+            }
+            verify(history).capture(eq(OPEN.toLocalDate()), same(live.result()), eq(quotes));
+            doThrow(new IllegalStateException("disk full")).when(history).capture(any(), any(), anyMap());
             monitor.time = OPEN.plusMinutes(2);
             monitor.scan();
             assertThat(monitor.diagnostics().retried()).isEqualTo(1);
             assertThat(monitor.diagnostics().recovered()).isZero();
             assertThat(monitor.diagnostics().failures()).containsEntry("CHART", 1).containsEntry("RIEMANN_UNVERIFIED", 1);
             assertThat(monitor.diagnostics().failures()).containsEntry("RIEMANN_TRADE", 1);
+            assertThat(monitor.diagnostics().failures()).containsEntry("HISTORY_WRITE", 1);
             assertThat(monitor.requestRecovery()).isFalse();
-            assertThat(monitor.status().status()).isEqualTo("PARTIAL");
-            assertThat(monitor.status().result().path("input_count").asInt()).isEqualTo(420);
-            assertThat(monitor.status().result().at("/riemann/missing").asInt()).isEqualTo(1);
-            assertThat(monitor.status().result().at("/riemann/rows")).isEmpty();
+            var partial = monitor.status();
+            assertThat(partial.status()).isEqualTo("PARTIAL");
+            assertThat(partial.result().path("input_count").asInt()).isEqualTo(420);
+            verify(history).capture(eq(OPEN.toLocalDate()), same(partial.result()),
+                argThat(prices -> prices.size() == 420 && !prices.containsKey("000002")));
+            assertThat(partial.result().at("/riemann/missing").asInt()).isEqualTo(1);
+            assertThat(partial.result().at("/riemann/rows")).isEmpty();
             monitor.time = OPEN.plusMinutes(9);
             assertThat(monitor.status().status()).isEqualTo("WAITING");
             assertThat(monitor.status().result()).isNull();

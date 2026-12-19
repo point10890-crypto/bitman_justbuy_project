@@ -4,6 +4,7 @@ import { failWithApiError } from '../../api/subscriptionGate'
 import { getStoredToken } from '../../contexts/AuthContext'
 import { formatConditionAsOf } from '../../lib/conditionPresentation'
 import type { LiveFormula } from '../../lib/formulaLink'
+import { FormulaHistory } from './FormulaHistory'
 
 type Stats = { n: number; wins: number; rate: number; avg: number }
 type Screening = {
@@ -93,7 +94,7 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
   const card = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(false)
   const [refreshRequest, setRefreshRequest] = useState(initial ? 1 : 0)
-  const shouldPoll = visible || refreshRequest > 0
+  const shouldPoll = visible || (typeof IntersectionObserver === 'undefined' && refreshRequest > 0)
 
   useEffect(() => {
     if (locked || !card.current || typeof IntersectionObserver === 'undefined') return
@@ -240,6 +241,9 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
           </details>
         ))}
       </>}
+      {!locked && mode !== 'replay' && <FormulaHistory key={mode}
+        strategy={mode === 'riemann' ? mode : 'eight-signal'}
+        visible={shouldPoll} refreshRequest={refreshRequest} />}
     </section>
   )
 }

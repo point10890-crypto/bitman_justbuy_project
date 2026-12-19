@@ -49,6 +49,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         "/api/auth/me",
         "/api/analysis/formula-agent/eight-signal",
         "/api/analysis/formula-agent/riemann");
+    private static final Set<String> PROBE_HISTORY = Set.of(
+        "/api/analysis/formula-agent/eight-signal/history",
+        "/api/analysis/formula-agent/riemann/history");
     private FormulaProbeAccess probeAccess;
     private String probeOwner;
 
@@ -109,9 +112,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             throws IOException, ServletException {
         // Cloudflare can also arrive over loopback. Never use the peer address as proof.
         String path = request.getRequestURI();
+        String query = request.getQueryString();
+        boolean allowed = PROBE_HISTORY.contains(path)
+            ? query == null || query.matches("date=(?:today|previous|[0-9]{4}-[0-9]{2}-[0-9]{2})")
+            : PROBE_READS.contains(path) && query == null;
         if (probeAccess == null || probeOwner.isBlank() || request.getDispatcherType() != DispatcherType.REQUEST
-                || !"GET".equals(request.getMethod()) || request.getQueryString() != null
-                || !PROBE_READS.contains(path) || !path.equals(request.getServletPath())
+                || !"GET".equals(request.getMethod()) || !allowed || !path.equals(request.getServletPath())
                 || request.getPathInfo() != null || !request.getContextPath().isEmpty()
                 || !probeAccess.accepts(token)) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

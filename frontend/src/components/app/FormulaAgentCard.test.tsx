@@ -17,8 +17,10 @@ const riemann = { ...snapshot, checked: 421, technical: 2, missing: 0, rows: [] 
 const response = (result: unknown, status = 'READY') =>
   Response.json({ result, status, universe: 421, running: false })
 const choose = (name: RegExp) => fireEvent.click(screen.getByRole('button', { name }))
-const show = (fetch: ReturnType<typeof vi.fn>) => {
-  vi.stubGlobal('fetch', fetch)
+const show = (fetch: (url: string, init: RequestInit) => unknown) => {
+  // History has an independent request and must not consume the live fixtures.
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url.endsWith('/history')
+    ? Promise.resolve(new Response(null, { status: 503 })) : fetch(url, init))
   return render(<FormulaAgentCard locked={false} onSubscribe={vi.fn()} />)
 }
 

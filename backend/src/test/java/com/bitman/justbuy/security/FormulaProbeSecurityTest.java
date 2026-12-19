@@ -2,6 +2,8 @@ package com.bitman.justbuy.security;
 
 import com.bitman.justbuy.controller.AuthController;
 import com.bitman.justbuy.controller.FormulaLiveController;
+import com.bitman.justbuy.controller.FormulaHistoryController;
+import com.bitman.justbuy.service.FormulaHistoryService;
 import com.bitman.justbuy.controller.SubscriptionAccessGuard;
 import com.bitman.justbuy.dto.UserDto;
 import com.bitman.justbuy.entity.Role;
@@ -35,7 +37,7 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest(controllers = {AuthController.class, FormulaLiveController.class},
+@WebMvcTest(controllers = {AuthController.class, FormulaLiveController.class, FormulaHistoryController.class},
     properties = "bitman.admin.email=owner@example.invalid")
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 @Import({SecurityConfig.class, JwtAuthenticationFilter.class, FormulaProbeAccess.class, SubscriptionAccessGuard.class})
@@ -49,6 +51,7 @@ class FormulaProbeSecurityTest {
     @MockitoBean UserRepository users;
     @MockitoBean SubscriptionService subscriptions;
     @MockitoBean FormulaLiveMonitor monitor;
+    @MockitoBean FormulaHistoryService history;
     @MockitoBean JwtService jwt;
     private String bearer;
     private User owner;
@@ -99,6 +102,29 @@ class FormulaProbeSecurityTest {
         verify(subscriptions, times(3)).isActivePro(owner);
         verifyNoInteractions(auth, jwt);
         mvc.perform(get(ME)).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void historyIsScopedToTwoReadOnlyRoutesAndValidatedDates() throws Exception {
+        for (String strategy : new String[]{"eight-signal", "riemann"}) {
+            String path = BASE + strategy + "/history";
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(read(path)).andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+            for (String date : new String[]{"today", "previous", "2026-01-05"}) {
+                mvc.perform(read(path).queryParam("date", date)).andExpect(status().isOk());
+            }
+            mvc.perform(read(path).queryParam("date", "2026-02-30")).andExpect(status().isBadRequest());
+            mvc.perform(read(path).queryParam("date", "9999-12-31")).andExpect(status().isBadRequest());
+            mvc.perform(read(path).queryParam("date", "today", "previous")).andExpect(status().isUnauthorized());
+            mvc.perform(read(path).queryParam("extra", "1")).andExpect(status().isUnauthorized());
+            mvc.perform(post(path).servletPath(path).header("Authorization", bearer)).andExpect(status().isUnauthorized());
+            verify(history, times(4)).read(eq(strategy), any(), any());
+        }
+        mvc.perform(read(BASE + "other/history")).andExpect(status().isUnauthorized());
+        when(subscriptions.isActivePro(owner)).thenReturn(false);
+        mvc.perform(read(BASE + "riemann/history")).andExpect(status().isForbidden());
+        verifyNoMoreInteractions(history);
+        verifyNoInteractions(auth, jwt, monitor);
     }
 
     @Test
