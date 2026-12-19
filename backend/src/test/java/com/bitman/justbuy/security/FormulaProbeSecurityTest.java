@@ -118,7 +118,8 @@ class FormulaProbeSecurityTest {
             mvc.perform(read(path).queryParam("date", "today", "previous")).andExpect(status().isUnauthorized());
             mvc.perform(read(path).queryParam("extra", "1")).andExpect(status().isUnauthorized());
             mvc.perform(post(path).servletPath(path).header("Authorization", bearer)).andExpect(status().isUnauthorized());
-            verify(history, times(4)).read(eq(strategy), any(), any());
+            verify(history).read(eq(strategy), any(), any(), eq(true));
+            verify(history, times(3)).read(eq(strategy), any(), any(), eq(false));
         }
         mvc.perform(read(BASE + "other/history")).andExpect(status().isUnauthorized());
         when(subscriptions.isActivePro(owner)).thenReturn(false);

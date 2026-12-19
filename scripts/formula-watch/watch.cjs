@@ -4,7 +4,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: pause } = require('node:timers/promises')
-const { verify, verifyHistory, includesSnapshot, ProbeError, strategyUrl } = require('./verify.cjs')
+const { verify, verifyHistory, verifyReplay, includesSnapshot, ProbeError, strategyUrl } = require('./verify.cjs')
 const root = path.dirname(__dirname)
 const inbox = path.join(root, 'inbox')
 const reports = path.join(root, 'reports')
@@ -80,7 +80,8 @@ async function checkPage(browser, job) {
   const checks = {}
   const responseFor = (url, timeout) =>
     page.waitForResponse(r => r.url() === url && r.request().method() === 'GET', { timeout })
-  async function captureHistory(mode, query = '') {
+  async function captureHistory(mode, query = '', replayOnly = false) {
+    const region = replayOnly ? card.getByRole('region', { name: '8신호 재현 이력' }) : history
     const response = await responseFor(historyUrl(mode, query), query ? 5000 : 12000)
       .catch(() => fail('CARD_HISTORY_REQUEST'))
     if (response.status() !== 200) fail('STRATEGY_HTTP_' + response.status())
@@ -88,24 +89,43 @@ async function checkPage(browser, job) {
     const payload = await response.json().catch(() => fail('CARD_HISTORY_JSON'))
     let last = 'CARD_HISTORY_RENDER'
     for (let i = 0; i < 20; i++) {
-      const dom = await history.evaluate(el => {
+      const dom = await region.evaluate(el => {
         const buttons = Array.from(el.querySelectorAll('button')).filter(b => b.getClientRects().length)
         const input = el.querySelector('input[type=date]')
+        const card = el.closest('#formula-agent')
+        const tabs = card.querySelector('.formula-strategies')
+        const status = card.querySelector(':scope > [role="status"]')
+        const replay = el.querySelector('[data-replay-date]')
+        const prior = el.querySelector('[data-prior-date]')
+        const visibleText = el => el?.getClientRects().length ? el.innerText : ''
+        const detections = attr => Array.from(el.querySelectorAll('[' + attr + ']'), row => {
+          const summary = row.querySelector('summary')
+          return { code: row.getAttribute(attr), text: visibleText(summary), change: summary?.querySelector('b')?.innerText }
+        })
         return {
           strategy: el.dataset.strategy, date: el.dataset.date, state: el.dataset.state,
           text: el.innerText, input: input?.value,
+          historyFirst: !!(tabs?.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+            && !!(status?.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING),
           controls: !!input?.getClientRects().length &&
             ['오늘 누적', '이전 거래일'].every(name => buttons.some(b => b.innerText.trim() === name)),
-          rows: Array.from(el.querySelectorAll('[data-history-code]')).map(row => {
-            const summary = row.querySelector('summary')
-            return { code: row.dataset.historyCode, text: summary?.getClientRects().length ? summary.innerText : '',
-              change: summary?.querySelector('b')?.innerText }
-          }),
+          rows: detections('data-history-code'),
+          prior: prior && { date: prior.dataset.priorDate, text: visibleText(prior), rows: detections('data-prior-code') },
+          replay: replay && { date: replay.dataset.replayDate, text: visibleText(replay),
+            rows: Array.from(el.querySelectorAll('[data-replay-code]'), row =>
+              ({ code: row.dataset.replayCode, text: visibleText(row) })) },
           fits: el.scrollWidth <= el.clientWidth + 1 && el.clientWidth > 0,
         }
       })
       if (!dom.fits) fail('CARD_HISTORY_OVERFLOW')
-      try { return { summary: verifyHistory(mode, payload, dom, received, query), payload } }
+      try {
+        if (replayOnly) {
+          if (payload?.strategy !== mode || dom.rows.length || dom.prior ||
+            (!payload.replay && !dom.text.includes('저장된 재현 결과가 없습니다'))) fail('CARD_REPLAY_DISPLAY')
+          return { summary: verifyReplay(mode, payload.replay, dom.replay, payload.today) }
+        }
+        return { summary: verifyHistory(mode, payload, dom, received, query), payload }
+      }
       catch (e) { last = reason(e, 'CARD_HISTORY_MISMATCH') }
       await pause(100)
     }
@@ -197,6 +217,14 @@ async function checkPage(browser, job) {
   // Observe the application's own timer, not a test-triggered refresh.
   const polled = await capture(job.poll, true)
   const current = await stored(job.poll, polled, linkedHistory)
+  // Inspect the saved result on card selection only. Never press the separate rerun action.
+  if (polled.status === 'CLOSED' && checks['eight-signal'].status === 'CLOSED') {
+    const [saved] = await Promise.all([
+      captureHistory('eight-signal', '', true),
+      card.locator('.formula-strategies button').filter({ hasText: '8신호 저장 자료 재현' }).click(),
+    ])
+    checks['eight-signal'].savedCard = saved.summary
+  }
   return { checks, linked: job.poll, polled: { mode: job.poll, ...polled, history: current.summary } }
 }
 

@@ -86,6 +86,7 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
   const [result, setResult] = useState<Screening | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const replayRequest = useRef<AbortController | null>(null)
   const [strategy, setStrategy] = useState<Strategy>(initial === 'riemann' ? strategies[1] : strategies[0])
   const mode = strategy.id
   const [liveResponse, setLive] = useState<LiveResponse | null>(null)
@@ -95,6 +96,16 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
   const [visible, setVisible] = useState(false)
   const [refreshRequest, setRefreshRequest] = useState(initial ? 1 : 0)
   const shouldPoll = visible || (typeof IntersectionObserver === 'undefined' && refreshRequest > 0)
+
+  useEffect(() => {
+    if (locked) {
+      setResult(null)
+      setBusy(false)
+      setError('')
+      setLive(null)
+    }
+    return () => replayRequest.current?.abort()
+  }, [locked])
 
   useEffect(() => {
     if (locked || !card.current || typeof IntersectionObserver === 'undefined') return
@@ -151,6 +162,8 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
       onSubscribe()
       return
     }
+    const controller = new AbortController()
+    replayRequest.current = controller
     setBusy(true)
     setError('')
     try {
@@ -160,15 +173,21 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
         method: replay.method,
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         cache: 'no-store',
-        signal: AbortSignal.timeout(55_000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55_000)]),
       })
+      if (controller.signal.aborted) return
       if (!response.ok) await failWithApiError(response)
-      setResult(await response.json() as Screening)
+      const next = await response.json() as Screening
+      if (!controller.signal.aborted) setResult(next)
     } catch (failure) {
+      if (controller.signal.aborted) return
       setError(failure instanceof Error && failure.name !== 'TimeoutError'
         ? failure.message : '수식 검색 응답을 받지 못했습니다.')
     } finally {
-      setBusy(false)
+      if (!controller.signal.aborted) {
+        setBusy(false)
+        replayRequest.current = null
+      }
     }
   }
 
@@ -183,18 +202,32 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
       {locked ? <button className="section-endpoint-button" type="button" onClick={onSubscribe}>구독 안내</button> : <>
         <div className="formula-mode formula-strategies" role="group" aria-label="전략별 조건검색">
           {strategies.map(item => (
-            <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => {
+            <button key={item.id} type="button" aria-pressed={mode === item.id}
+              aria-controls={mode === 'replay' && result ? undefined : 'formula-history'} onClick={event => {
+              if (busy && item.id === 'replay') return
+              replayRequest.current?.abort()
+              setBusy(false)
+              setError('')
+              setResult(null)
               if (item.id !== mode) setLive(null)
               setStrategy(item)
               setRefreshRequest(previous => previous + 1)
               setLiveError(false)
+              const group = event.currentTarget.parentElement
+              if (group && group.getBoundingClientRect().bottom > window.innerHeight * 0.55) {
+                group.scrollIntoView?.({ block: 'start' })
+              }
             }}>
-              <strong>{item.label}</strong>
+              <strong>{item.label}</strong><span className="formula-link">{item.id === 'replay' ? '재현 이력' : '검출 이력'}</span>
               <code>{item.method} {item.path}</code>
             </button>
           ))}
         </div>
-        {mode !== 'replay' && <p role="status">{liveError ? '감시 상태를 불러오지 못했습니다.' : live
+        {!(mode === 'replay' && result) && <FormulaHistory key={refreshRequest}
+          strategy={mode === 'riemann' ? mode : 'eight-signal'} replayOnly={mode === 'replay'}
+          hasLiveResult={!!live?.result}
+          visible={shouldPoll} />}
+        {mode !== 'replay' && <p role="status" id="formula-current" tabIndex={-1}>{liveError ? '감시 상태를 불러오지 못했습니다.' : live
           ? `${liveLabels[live.status]} · ${live.universe}종목 범위${live.running ? ' · 조회 중' : ''}`
           : '감시 상태 확인 중'}</p>}
         {live && !liveError && <LiveCoverage live={live} />}
@@ -223,7 +256,7 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
         </details>)}
       </>}
       {shown && !locked && <>
-        {mode === 'replay' && <p>{date(shown.day)} · 저장 시세 · 확인 {shown.input_count}종목</p>}
+        {mode === 'replay' && <p>{date(shown.day)} · KIS UN {shown.environment === 'paper' ? '모의' : '실전'} 저장 시세 · 확인 {shown.input_count}종목</p>}
         <p>{mode === 'replay' && `${formatConditionAsOf(shown.snapshot_time ?? undefined) || '기준 시각 미확인'} · `}최근 성과 {date(shown.through)}까지</p>
         <dl className="formula-counts">{([
           ['원형', shown.counts.original], ['최근', shown.counts.recent],
@@ -241,9 +274,6 @@ export function FormulaAgentCard({ locked, onSubscribe, initial }: { locked: boo
           </details>
         ))}
       </>}
-      {!locked && mode !== 'replay' && <FormulaHistory key={mode}
-        strategy={mode === 'riemann' ? mode : 'eight-signal'}
-        visible={shouldPoll} refreshRequest={refreshRequest} />}
     </section>
   )
 }

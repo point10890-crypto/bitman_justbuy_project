@@ -1,5 +1,6 @@
 package com.bitman.justbuy.controller;
 
+import com.bitman.justbuy.service.FormulaReplayArchive;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,12 +22,13 @@ import java.util.concurrent.TimeUnit;
 public class FormulaAgentController {
     private final SubscriptionAccessGuard guard;
     private final ObjectMapper mapper;
+    private final FormulaReplayArchive archive;
     private final Path project;
     private final Path python;
     private final List<String> inputArguments;
     private final Semaphore runSlot = new Semaphore(1);
 
-    public FormulaAgentController(SubscriptionAccessGuard guard, ObjectMapper mapper,
+    public FormulaAgentController(SubscriptionAccessGuard guard, ObjectMapper mapper, FormulaReplayArchive archive,
             @Value("${bitman.formula.root:C:/Kiwoom수식_Agent}") String root,
             @Value("${bitman.formula.python:kis-mcp/.venv/Scripts/python.exe}") String executable,
             @Value("${bitman.formula.snapshot:}") String snapshot,
@@ -34,6 +36,7 @@ public class FormulaAgentController {
             @Value("${bitman.formula.through:}") String through) {
         this.guard = guard;
         this.mapper = mapper;
+        this.archive = archive;
         this.project = Path.of(root).toAbsolutePath().normalize();
         this.python = project.resolve(executable);
         this.inputArguments = snapshot.isBlank() && history.isBlank() && through.isBlank() ? List.of("--replay")
@@ -69,6 +72,7 @@ public class FormulaAgentController {
                 || !result.path("counts").path("selected").isIntegralNumber() || !result.path("rows").isArray()) {
                 throw unavailable();
             }
+            archive.remember(result);
             return result;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();

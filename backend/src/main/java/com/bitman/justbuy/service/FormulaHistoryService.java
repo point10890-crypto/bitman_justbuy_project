@@ -23,11 +23,13 @@ public class FormulaHistoryService {
     private static final Logger log = LoggerFactory.getLogger(FormulaHistoryService.class);
     private final JdbcTemplate db;
     private final TransactionTemplate write;
+    private final FormulaReplayArchive archive;
     private final Queue<FormulaHistorySnapshot> pending = new ArrayDeque<>();
     private final Set<LocalDate> incomplete = new HashSet<>();
 
-    public FormulaHistoryService(JdbcTemplate db, PlatformTransactionManager transactions) {
+    public FormulaHistoryService(JdbcTemplate db, PlatformTransactionManager transactions, FormulaReplayArchive archive) {
         this.db = db;
+        this.archive = archive;
         write = new TransactionTemplate(transactions);
     }
 
@@ -35,9 +37,10 @@ public class FormulaHistoryService {
     public record Row(String code, String name, String firstAt, String lastAt, String observedAt,
                       long firstPrice, int hits, Long price, String priceAt, String priceDay,
                       String priceKind, BigDecimal returnPct, String evidence) {}
+    public record Prior(String date, List<Row> rows) {}
     public record History(String strategy, String today, String previousTradingDay, String date,
                           boolean marketDay, String status, List<String> days, int scans,
-                          String lastScanAt, List<Row> rows) {}
+                          String lastScanAt, List<Row> rows, Prior latest, FormulaReplayArchive.Replay replay) {}
 
     /** One writer for both strategies. Retain only small quotes, never the 750-bar inputs, on transient DB failure. */
     synchronized void capture(LocalDate day, JsonNode result, Map<String, Quote> charts) {
@@ -116,7 +119,13 @@ public class FormulaHistoryService {
             """, updates));
     }
 
-    public synchronized History read(String strategy, LocalDate today, LocalDate day) {
+    public History read(String strategy, LocalDate today, LocalDate day, boolean overview) {
+        var replay = "eight-signal".equals(strategy) ? archive.find(day, overview) : null;
+        return readHistory(strategy, today, day, overview, replay);
+    }
+
+    private synchronized History readHistory(String strategy, LocalDate today, LocalDate day, boolean overview,
+                                             FormulaReplayArchive.Replay replay) {
         boolean open = KoreanMarketCalendar.isTradingDay(day);
         String previous = KoreanMarketCalendar.previousTradingDay(today).toString();
         try {
@@ -133,7 +142,25 @@ public class FormulaHistoryService {
             String state;
             if (scans.count() == 0) state = missing ? "UNAVAILABLE" : open ? "NO_RECORD" : "CLOSED";
             else state = missing || scans.partial() ? "PARTIAL" : "RECORDED";
-            var rows = db.query("""
+            var rows = rows(strategy, day);
+            Prior latest = null;
+            if (overview && rows.isEmpty()) {
+                LocalDate previousHit = db.queryForObject("""
+                    SELECT MAX(trade_day) FROM formula_hits WHERE strategy=? AND trade_day < ?
+                    """, LocalDate.class, strategy, day);
+                if (previousHit != null) latest = new Prior(previousHit.toString(), rows(strategy, previousHit));
+            }
+            return new History(strategy, today.toString(), previous, day.toString(), open, state, days, scans.count(),
+                scans.count() == 0 ? null : time(scans.last()), rows, latest, replay);
+        } catch (RuntimeException failure) {
+            log.warn("Formula history read unavailable ({})", failure.getClass().getSimpleName());
+            return new History(strategy, today.toString(), previous, day.toString(), open, "UNAVAILABLE",
+                List.of(), 0, null, List.of(), null, replay);
+        }
+    }
+
+    private List<Row> rows(String strategy, LocalDate day) {
+        return db.query("""
                 SELECT h.*, t.last_ms, t.hits, m.price, m.price_ms, m.price_day, m.kind
                 FROM (SELECT code, MIN(snapshot_ms) AS first_ms, MAX(snapshot_ms) AS last_ms, COUNT(*) AS hits
                       FROM formula_hits WHERE trade_day=? AND strategy=? GROUP BY code) t
@@ -141,13 +168,6 @@ public class FormulaHistoryService {
                 JOIN formula_marks m ON m.code=h.code
                 ORDER BY h.snapshot_ms DESC, h.code
                 """, this::row, day, strategy, day, strategy);
-            return new History(strategy, today.toString(), previous, day.toString(), open, state, days, scans.count(),
-                scans.count() == 0 ? null : time(scans.last()), rows);
-        } catch (RuntimeException failure) {
-            log.warn("Formula history read unavailable ({})", failure.getClass().getSimpleName());
-            return new History(strategy, today.toString(), previous, day.toString(), open, "UNAVAILABLE",
-                List.of(), 0, null, List.of());
-        }
     }
 
     private record Summary(int count, long last, boolean partial) {}

@@ -19,6 +19,13 @@ const record = {
   marketDay: true, days: [friday, thursday], status: 'RECORDED',
   lastScanAt: friday + 'T06:29:00Z', scans: 8, rows: [detection],
 }
+const replay = {
+  date: friday, snapshotTime: friday + 'T02:07:01Z', through: thursday, environment: 'paper', inputCount: 321,
+  rows: [
+    { code: '000002', name: '재현종목', n: 30, wins: 21, rate: 70, avg: 7.654 },
+    { code: '000003', name: '재현종목2', n: 40, wins: 26, rate: 65, avg: 10.169 },
+  ],
+}
 function show(history: (url: string, init: RequestInit) => unknown, locked = false) {
   let intersect!: (isIntersecting: boolean) => void
   vi.stubGlobal('IntersectionObserver', class {
@@ -115,6 +122,7 @@ it('drops delayed responses when selecting another date or strategy, never leaks
     .mockResolvedValueOnce(Response.json(record))
     .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
     .mockResolvedValueOnce(Response.json({ ...record, strategy: 'riemann', rows: [{ ...detection, name: '리만선정' }] }))
+    .mockResolvedValueOnce(Response.json({ ...record, replay }))
   const { visibility, rerender } = show(history)
   await visibility(true)
   await click(thursday)
@@ -127,9 +135,85 @@ it('drops delayed responses when selecting another date or strategy, never leaks
   expect(region().textContent).not.toContain('첫검출')
   await click(/8신호 저장 자료 재현/)
   expect(screen.queryByRole('region', { name: '검출 이력' })).toBeNull()
+  expect(screen.queryByText('리만선정')).toBeNull()
+  expect(screen.getByRole('region', { name: '8신호 재현 이력' }).textContent).toContain('재현종목')
   rerender(<FormulaAgentCard locked onSubscribe={vi.fn()} />)
   expect(screen.queryByRole('region', { name: '검출 이력' })).toBeNull()
-  expect(history).toHaveBeenCalledTimes(3)
+  expect(screen.queryByText('재현종목')).toBeNull()
+  expect(history).toHaveBeenCalledTimes(4)
+})
+
+it('places the selected strategy history first, with replay prices kept outside the live count', async () => {
+  const history = vi.fn().mockImplementation(async () => Response.json({ ...record, replay }))
+  const { visibility, fetch } = show(history)
+  await visibility(true)
+  await click(/8신호 20봉/)
+  const button = screen.getByRole('button', { name: /8신호 20봉/ })
+  expect(button.getAttribute('aria-controls')).toBe(region().id)
+  expect(button.parentElement?.nextElementSibling).toBe(region())
+  expect(region().nextElementSibling?.textContent).toContain('정규장 감시 종료')
+  expect(region().querySelectorAll('[data-history-code]')).toHaveLength(1)
+  expect(region().querySelectorAll('[data-replay-code]')).toHaveLength(2)
+  expect(region().querySelector('[data-replay-date]')?.textContent).toContain(friday + ' 11:07:01 KST · KIS UN 모의 시세')
+  expect(region().textContent).toContain('누적 1종목')
+  expect(region().textContent).toContain('20봉 평균 순수익률')
+  expect(region().textContent).toContain(thursday + '까지의 과거 성과')
+  expect(region().querySelector('[data-replay-code="000002"]')?.textContent).toContain('70.0%+7.65%')
+  expect(region().querySelector('[data-replay-code="000003"]')?.textContent).toContain('65.0%+10.17%')
+  await click(/8신호 저장 자료 재현/)
+  const saved = screen.getByRole('region', { name: '8신호 재현 이력' })
+  expect(saved.querySelectorAll('[data-replay-code]')).toHaveLength(2)
+  expect(saved.querySelectorAll('[data-history-code], [data-prior-code]')).toHaveLength(0)
+  expect(fetch.mock.calls.every(([, init]) => !init.method || init.method === 'GET')).toBe(true)
+})
+
+it('shows recent hits separately on empty default, keeps explicit date scoped and restores default on reselect', async () => {
+  const empty = {
+    ...record, rows: [], scans: 0, status: 'NO_RECORD', replay,
+    latest: { date: thursday, rows: [{ ...detection, name: '최근검출' }] },
+  }
+  const history = vi.fn().mockImplementation(async (url: string) => Response.json({
+    ...empty, strategy: url.includes('/riemann/') ? 'riemann' : 'eight-signal',
+    date: url.endsWith('today') ? saturday : friday,
+  }))
+  const { visibility } = show(history)
+  await visibility(true)
+  expect(region().querySelector('[data-prior-date]')?.textContent).toContain(thursday)
+  expect(region().querySelector('[data-prior-code]')?.textContent).toContain('최근검출')
+  expect(region().querySelectorAll('[data-replay-code]')).toHaveLength(2)
+  expect(region().querySelectorAll('[data-history-code]')).toHaveLength(0)
+  await click('오늘 누적')
+  expect(region().querySelector('[data-prior-date], [data-replay-date]')).toBeNull()
+  await click('이전 거래일')
+  expect(region().querySelector('[data-prior-date]')).toBeNull()
+  expect(region().querySelectorAll('[data-replay-code]')).toHaveLength(2)
+  await click(/8신호 20봉/)
+  expect(history.mock.lastCall?.[0]).toMatch(/eight-signal\/history$/)
+  expect(region().querySelector('[data-prior-code]')?.textContent).toContain('최근검출')
+  await click(/리만가설 신호 우량주/)
+  expect(region().dataset.strategy).toBe('riemann')
+  expect(region().querySelector('[data-replay-date]')).toBeNull()
+  expect(region().querySelector('[data-prior-code]')?.textContent).toContain('최근검출')
+})
+
+it('runs a manual replay only on explicit request and replaces the saved table', async () => {
+  const history = vi.fn().mockImplementation(async () => Response.json({ ...record, replay }))
+  const { visibility, fetch } = show(history)
+  await visibility(true)
+  await click(/8신호 저장 자료 재현/)
+  const stats = replay.rows[0]
+  fetch.mockResolvedValueOnce(Response.json({
+    day: '20261016', through: '20261015', archive_through: '20260809', snapshot_time: replay.snapshotTime,
+    input_count: 321, environment: 'paper', counts: { original: 3, recent: 2, common: 1, selected: 1 },
+    rows: [{ code: '000004', name: '재검증', selected: true, recent: { all: stats, spaced: stats }, archive: { all: stats } }],
+  }))
+  await click('수식 에이전트 검색 실행')
+  expect(fetch.mock.lastCall?.[1].method).toBe('POST')
+  expect(screen.getByText('재검증')).toBeTruthy()
+  expect(screen.queryByText('재현종목')).toBeNull()
+  await click(/8신호 저장 자료 재현/)
+  expect(screen.queryByText('재검증')).toBeNull()
+  expect(screen.getByText('재현종목')).toBeTruthy()
 })
 
 it('skips requests while offscreen, in a hidden tab or locked, and rechecks the selected period on return', async () => {

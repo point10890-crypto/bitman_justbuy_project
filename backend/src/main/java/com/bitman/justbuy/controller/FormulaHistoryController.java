@@ -27,7 +27,7 @@ public class FormulaHistoryController {
         guard.requirePro(userId);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
         LocalDate day = select(today, date);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(history.read(strategy, today, day));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(history.read(strategy, today, day, date == null));
     }
 
     static LocalDate select(LocalDate today, String date) {

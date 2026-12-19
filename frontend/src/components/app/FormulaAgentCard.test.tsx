@@ -43,6 +43,8 @@ describe('FormulaAgentCard live strategies', () => {
     const { rerender } = show(fetch)
     choose(/8신호 20봉/)
     expect(await screen.findByText('표본검증')).toBeTruthy()
+    choose(/최근 감시 보기/)
+    expect(document.activeElement?.id).toBe('formula-current')
     expect(screen.getByText(/최근 20봉 비중복 14\/22/)).toBeTruthy()
     choose(/리만가설 신호 우량주/)
     expect(await screen.findByText('기술검증')).toBeTruthy()

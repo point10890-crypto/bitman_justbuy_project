@@ -47,14 +47,18 @@ function project(combined, eight) {
   return { ...riemann, day, market, environment, snapshot_time, oldest_observed_at, attempted }
 }
 
+function verifyStats(stats, minimum, reason) {
+  check(object(stats) && Number.isSafeInteger(stats.n) && stats.n >= minimum && count(stats.wins, stats.n)
+    && range(stats.rate, 55, 100) && Math.abs(stats.rate - stats.wins * 100 / stats.n) < 1e-8
+    && Number.isFinite(stats.avg) && stats.avg >= 3, reason)
+}
+
 function verifyEight(row) {
   const all = row.recent?.all
   const spaced = row.recent?.spaced
   check(row.selected === true, 'UNSELECTED_ROW')
   for (const [stats, minimum] of [[all, 20], [row.archive?.all, 20], [spaced, 1]]) {
-    check(object(stats) && Number.isSafeInteger(stats.n) && stats.n >= minimum && count(stats.wins, stats.n)
-      && range(stats.rate, 55, 100) && Math.abs(stats.rate - stats.wins * 100 / stats.n) < 1e-8
-      && Number.isFinite(stats.avg) && stats.avg >= 3, 'EIGHT_PERFORMANCE')
+    verifyStats(stats, minimum, 'EIGHT_PERFORMANCE')
   }
   check(spaced.n <= all.n, 'EIGHT_SPACED_COUNT')
 }
@@ -171,6 +175,37 @@ function verify(mode, payload, dom, expected, now) {
     liveHit: status === 'READY' && selected > 0 }
 }
 
+function verifyReplay(mode, replay, panel, today, filter) {
+  if (replay == null) {
+    check(panel == null, 'CARD_REPLAY_UNEXPECTED')
+    return {}
+  }
+  check(mode === 'eight-signal' && object(replay) && object(panel), 'CARD_REPLAY_STRATEGY')
+  const { date, snapshotTime, through, environment, inputCount, rows } = replay
+  const at = instant(snapshotTime)
+  check(dateLabel(dayOf(at)) === date && date <= today && (!filter || date === filter)
+    && /^\d{4}-\d\d-\d\d$/.test(through) && through < date && panel.date === date, 'CARD_REPLAY_DATE')
+  const label = compact(panel.text)
+  check(['paper', 'real'].includes(environment) && label.includes('저장자료재현')
+    && label.includes(environment === 'paper' ? 'KISUN모의' : 'KISUN실전')
+    && label.includes(date + timeOf(at)) && label.includes(through) && label.includes('과거성과'), 'CARD_REPLAY_SOURCE')
+  check(Number.isSafeInteger(inputCount) && inputCount > 0 && Array.isArray(rows) && rows.length <= inputCount
+    && panel.rows.length === rows.length && (rows.length ? label.includes('승률') && label.includes('20봉평균순수익률')
+      : label.includes('통과종목이없습니다')), 'CARD_REPLAY_COUNT')
+  const codes = new Set()
+  for (const [index, row] of rows.entries()) {
+    const line = panel.rows[index]
+    check(typeof row?.code === 'string' && /^[A-Z0-9]{6}$/.test(row.code) && !codes.has(row.code)
+      && line?.code === row.code && typeof row.name === 'string' && row.name.trim()
+      && compact(line.text).includes(compact(row.name) + row.code), 'CARD_REPLAY_CODES')
+    codes.add(row.code)
+    verifyStats(row, 20, 'CARD_REPLAY_PERFORMANCE')
+    check(equal(line.text.match(/[+-]?\d+(?:\.\d+)?%/g), [row.rate.toFixed(1) + '%', '+' + row.avg.toFixed(2) + '%']),
+      'CARD_REPLAY_PERFORMANCE')
+  }
+  return { replayDate: date, replayCount: rows.length, replayCodes: [...codes] }
+}
+
 function verifyHistory(mode, payload, dom, now, query = '') {
   check(['eight-signal', 'riemann'].includes(mode) && payload?.strategy === mode && dom?.strategy === mode,
     'CARD_HISTORY_STRATEGY')
@@ -182,7 +217,7 @@ function verifyHistory(mode, payload, dom, now, query = '') {
     && marketDay === (status !== 'CLOSED') && dom.date === date && dom.input === date
     && (query === 'today' ? date === today : marketDay && (!query || date === previousTradingDay))
     && (!query || ['today', 'previous', date].includes(query)), 'CARD_HISTORY_DATE')
-  check(dom.state === status && dom.controls && typeof dom.text === 'string', 'CARD_HISTORY_DISPLAY')
+  check(dom.state === status && dom.controls && dom.historyFirst && typeof dom.text === 'string', 'CARD_HISTORY_DISPLAY')
   const shown = value => compact(dom.text).includes(compact(value))
   check(shown((mode === 'riemann' ? '리만가설' : '8신호') + ' 검출 이력')
     && (recorded ? shown(date + ' · 감시 ' + scans + '회')
@@ -190,10 +225,25 @@ function verifyHistory(mode, payload, dom, now, query = '') {
   check(count(scans, Number.MAX_SAFE_INTEGER) && Array.isArray(rows) && rows.length <= SIZE
     && Array.isArray(dom.rows) && rows.length === dom.rows.length && (recorded || (!scans && !rows.length))
     && (status !== 'RECORDED' || scans > 0), 'CARD_HISTORY_COUNT')
+  const priced = verifyDetections(rows, dom.rows, date, scans)
+  const summary = { status, date, scans, selected: rows.length, priced }
+  const { latest } = payload
+  if (latest != null) {
+    check(!query && rows.length === 0 && latest.date < date && latest.date === dom.prior?.date
+      && dom.prior.text.includes(latest.date) && Array.isArray(latest.rows) && latest.rows.length > 0
+      && latest.rows.length <= SIZE && latest.rows.length === dom.prior.rows.length, 'CARD_HISTORY_PRIOR')
+    summary.priorDate = latest.date
+    summary.priorCount = latest.rows.length
+    summary.priorPriced = verifyDetections(latest.rows, dom.prior.rows, latest.date, Number.MAX_SAFE_INTEGER)
+  } else check(dom.prior == null, 'CARD_HISTORY_PRIOR')
+  return { ...summary, ...verifyReplay(mode, payload.replay, dom.replay, today, query && date) }
+}
+
+function verifyDetections(rows, lines, date, scans) {
   const seen = new Set()
   let priced = 0
   for (const [index, row] of rows.entries()) {
-    const line = dom.rows[index]
+    const line = lines[index]
     check(typeof row?.code === 'string' && /^[A-Z0-9]{6}$/.test(row.code) && !seen.has(row.code)
       && line?.code === row.code && typeof line.text === 'string', 'CARD_HISTORY_CODES')
     seen.add(row.code)
@@ -216,7 +266,7 @@ function verifyHistory(mode, payload, dom, now, query = '') {
     }
     check(text.includes('회검출' + prices) && line.change === change, 'CARD_HISTORY_PRICE')
   }
-  return { status, date, scans, selected: rows.length, priced }
+  return priced
 }
 
 // The two requests may straddle a scan. A matching code from an earlier
@@ -236,6 +286,7 @@ function includesSnapshot(live, history) {
 module.exports = verify
 module.exports.verify = verify
 module.exports.verifyHistory = verifyHistory
+module.exports.verifyReplay = verifyReplay
 module.exports.includesSnapshot = includesSnapshot
 module.exports.ProbeError = ProbeError
 module.exports.strategyUrl = strategyUrl

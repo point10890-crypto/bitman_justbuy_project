@@ -1,6 +1,7 @@
 .formula-history {
   container-type: inline-size;
   margin-top: 14px;
+  margin-bottom: 14px;
   padding-top: 16px;
   border-top: 1px solid #3b4656;
   color: #b9c9dc;
@@ -37,6 +38,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(10.5rem, 1.3fr);
   gap: 6px;
 }
+.formula-history .fh-current { background: transparent; border: none; color: #b7dafe; margin: -6px 0; }
+#formula-current { scroll-margin-top: inherit; }
 .formula-history input { width: 100%; box-sizing: border-box; }
 .formula-history .fh-days { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; margin-top: 4px; }
 .formula-history .fh-days button { padding: 0 5px; min-width: 44px; background: transparent; border-color: transparent; }
@@ -69,7 +72,44 @@
 .formula-history details[open] .fh-reason::after { transform: rotate(225deg); margin-bottom: 0; }
 .formula-history .fh-evidence { margin-top: 8px; padding: 10px; border-radius: 8px; background: #111923; }
 .formula-history .fh-evidence div { margin-bottom: 5px; color: #dee8f2; }
+.formula-history .fh-replay {
+  background: #131e2a;
+  border: 1px solid #374b60;
+  border-radius: 10px;
+  padding: 12px;
+}
+.formula-history .fh-replay .fh-line {
+  color: #b7dafe;
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+.formula-history .fh-replay table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-block: 12px;
+  color: #f2f6fa;
+  text-align: right;
+  font-size: 15px;
+}
+.formula-history .fh-replay th,
+.formula-history .fh-replay td {
+  text-align: inherit;
+  border-bottom: 1px solid #314358;
+  padding: 6px 0;
+}
+.formula-history .fh-replay th:first-child { width: 43%; text-align: left; }
+.formula-history .fh-replay th:nth-child(2) { width: 22%; }
+.formula-history .fh-replay thead th { color: #b9c9dc; font-weight: 500; font-size: 13px; }
+.formula-history .fh-replay tbody th { font-weight: 600; }
+.formula-history .fh-replay bdi { display: inline-block; }
+.formula-history .fh-replay td:last-child { font-weight: 600; color: #b7dafe; }
 @container (max-width: 365px) {
   .formula-history .fh-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .formula-history input { grid-column: 1 / -1; text-align: center; font-size: 16px; }
+  .formula-history .fh-replay { padding: 10px; }
+  .formula-history .fh-replay table { font-size: 14px; }
+  .formula-history .fh-replay bdi { display: block; }
+  .formula-history .fh-replay thead th { font-size: 12px; }
+  .formula-history .fh-replay th:nth-child(2) { width: 24%; }
 }

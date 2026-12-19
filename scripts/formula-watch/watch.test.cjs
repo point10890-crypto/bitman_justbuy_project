@@ -29,6 +29,7 @@ test('network is limited to production assets, the probe session, live and histo
     api + '/api/analysis/formula-agent/other/history', api + '/api/analysis/formula-agent/riemann/history/extra',
     'https://other.example/', 'http://api.bit-man.net/api/auth/me', 'https://bitman-justbuy.pages.dev/api/auth/me']) {
     assert.equal(networkAllowed('GET', url), false)
+    assert.equal(networkAllowed('POST', url), false)
   }
   assert.ok(networkAllowed('GET', 'https://bitman-justbuy.pages.dev/assets/index-abcd.js'))
 })

@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { verify, verifyHistory, includesSnapshot } = require('./verify.cjs')
+const { verify, verifyHistory, verifyReplay, includesSnapshot } = require('./verify.cjs')
 const now = '2026-12-21T09:07:00+09:00'
 const oldest = '2026-12-21T00:05:01.555111Z'
 const snapshot = '2026-12-21T00:06:20.764Z'
@@ -154,14 +154,14 @@ function historyFixture(strategy = 'eight-signal') {
   const payload = { strategy, today: date, previousTradingDay: '2026-12-18', date, marketDay: true,
     status: 'RECORDED', scans: 3, rows: [row] }
   const name = strategy === 'riemann' ? '리만가설' : '8신호'
-  const dom = { strategy, date, state: payload.status, controls: true, input: date,
+  const dom = { strategy, date, state: payload.status, controls: true, historyFirst: true, input: date,
     text: name + ' 검출 이력\n2026-12-21 · 감시 3회', rows: [
     { code: row.code, change: '+1.23%', text: '예시주 00001A\n최초 09:05:01 · 2회 검출\n10,000원 → 10,123원' },
   ] }
   return { payload, dom, run: (at = now, query = '') => verifyHistory(strategy, payload, dom, at, query) }
 }
 
-test('both strategies verify intraday, after the close and on weekends without saving stock details', () => {
+test('both strategies verify intraday, after the close and on weekends without saving live stock details', () => {
   for (const mode of ['eight-signal', 'riemann']) {
     const { payload, dom, run } = historyFixture(mode)
     const summary = { status: 'RECORDED', date: payload.date, scans: 3, selected: 1, priced: 1 }
@@ -244,6 +244,7 @@ test('history rejects wrong tab/date, partial rendering, duplicates, wrong price
     f => { f.payload.strategy = 'riemann' },
     f => { f.dom.state = 'NO_RECORD' },
     f => { f.dom.controls = false },
+    f => { f.dom.historyFirst = false },
     f => { f.dom.date = f.payload.date = '2026-12-10' },
     f => { f.dom.date = '2026-12-18' },
     f => { f.dom.rows = [] },
@@ -257,5 +258,77 @@ test('history rejects wrong tab/date, partial rendering, duplicates, wrong price
     const f = historyFixture()
     change(f)
     assert.throws(f.run, /CARD_HISTORY/)
+  }
+})
+
+function withReplay(mode = 'eight-signal') {
+  const f = historyFixture(mode)
+  const date = f.payload.previousTradingDay
+  f.payload.replay = { date, through: '2026-12-17', snapshotTime: '2026-12-18T00:51:34.555Z',
+    inputCount: 50, environment: 'paper',
+    rows: [{ code: '00000B', name: '선별 예시', n: 23, wins: 14, rate: 1400 / 23, avg: 4.5678 }] }
+  f.dom.replay = { date, text: '저장 자료 재현 2026-12-18 09:51:34 KST · KIS UN 모의 시세 ' +
+      '승률 20봉 평균 순수익률 · 2026-12-17까지의 과거 성과',
+    rows: [{ code: '00000B', text: '선별 예시 00000B\n60.9%\t+4.57%' }] }
+  return f
+}
+
+test('saved results are separately verified and never inflate current hits or trigger a live check', () => {
+  const { payload, dom, run } = withReplay()
+  const saved = { replayDate: payload.replay.date, replayCount: 1, replayCodes: ['00000B'] }
+  assert.deepEqual(verifyReplay('eight-signal', payload.replay, dom.replay, payload.today), saved)
+  assert.deepEqual(run(), { status: 'RECORDED', date: payload.date, scans: 3, selected: 1, priced: 1, ...saved })
+  payload.rows = dom.rows = []
+  assert.equal(run().selected, 0)
+  payload.status = dom.state = 'NO_RECORD'
+  dom.text += ' 저장된 감시 기록이 없습니다'
+  payload.scans = 0
+  assert.deepEqual(run(), { status: 'NO_RECORD', date: payload.date, scans: 0, selected: 0, priced: 0, ...saved })
+  assert.equal(includesSnapshot({ status: 'READY', codes: saved.replayCodes, snapshot }, payload), false)
+  assert.throws(() => run(now, 'today'), /CARD_REPLAY_DATE/)
+  payload.date = dom.date = dom.input = payload.previousTradingDay
+  assert.equal(run(now, 'previous').replayCount, 1)
+  assert.equal(run(now, payload.date).replayCount, 1)
+  payload.replay.rows = dom.replay.rows = []
+  dom.replay.text += ' 통과 종목이 없습니다.'
+  assert.equal(run().replayCount, 0)
+})
+
+test('saved results cannot cross strategies, appear stale, hide their source or misstate performance', () => {
+  assert.throws(withReplay('riemann').run, /CARD_REPLAY_STRATEGY/)
+  for (const change of [
+    f => { f.payload.replay = null },
+    f => { f.dom.replay = null },
+    f => { f.dom.replay.date = f.payload.today },
+    f => { f.payload.replay.environment = 'real' },
+    f => { f.payload.replay.through = f.payload.replay.date },
+    f => { f.dom.replay.rows[0].text = '다른 종목 00000B 60.9% +4.57%' },
+    f => { f.dom.replay.rows[0].text = '선별 예시 00000B 160.9% +4.57%' },
+    f => { f.dom.replay.rows[0].text = '선별 예시 00000B 60.9% -4.57%' },
+    f => { f.payload.replay.rows[0].wins-- },
+    f => { f.dom.replay.rows.push(f.dom.replay.rows[0]); f.payload.replay.rows.push(f.payload.replay.rows[0]) },
+    f => { f.dom.replay.rows = [] },
+  ]) {
+    const f = withReplay()
+    change(f)
+    assert.throws(f.run, /CARD_REPLAY/)
+  }
+})
+
+test('prior hits appear only for an unfiltered empty date and preserve their own day, prices and counts', () => {
+  for (const mode of ['eight-signal', 'riemann']) {
+    const { payload, dom, run } = historyFixture(mode)
+    const date = payload.previousTradingDay
+    payload.latest = { date, rows: [{ ...payload.rows[0], firstAt: '2026-12-18T00:05:01Z' }] }
+    dom.prior = { date, text: '최근 검출일 · ' + date, rows: structuredClone(dom.rows) }
+    assert.throws(run, /CARD_HISTORY_PRIOR/)
+    payload.rows = dom.rows = []
+    assert.deepEqual(run(), { status: 'RECORDED', date: payload.date, scans: 3, selected: 0, priced: 0,
+      priorDate: date, priorCount: 1, priorPriced: 1 })
+    assert.throws(() => run(now, 'today'), /CARD_HISTORY_PRIOR/)
+    dom.prior.rows[0].change = '-1.23%'
+    assert.throws(run, /CARD_HISTORY_PRICE/)
+    dom.prior = null
+    assert.throws(run, /CARD_HISTORY_PRIOR/)
   }
 })
