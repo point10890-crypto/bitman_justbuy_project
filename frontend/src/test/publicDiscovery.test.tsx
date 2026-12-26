@@ -7,14 +7,49 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { publicFiles } from '../discovery/render'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { PageHead, RouteHead } from '../discovery/PageHead'
-import { guides, landing, origin, publicPages, questions } from '../discovery/site'
+import { brand, guides, landing, origin, publicPages, questions } from '../discovery/site'
 import { SUBSCRIPTION_PLANS } from '../lib/subscriptionPlans'
 
 const files = publicFiles(readFileSync('index.html', 'utf8'), readFileSync('public/install.html', 'utf8'))
 const parse = (file: string) => new DOMParser().parseFromString(files.get(file)!, 'text/html')
+const appPaths = ['/login', '/admin', '/my', '/subscribe', '/register', '/supply', '/history/closing-bet', '/research/events', '/performance']
+const htmlFile = (path: string) => path.slice(1) + (path.endsWith('/') ? 'index.html' : '.html')
+const hasNoindex = (doc: Document) => [...doc.head.querySelectorAll<HTMLMetaElement>('meta[name="robots"]')]
+  .some(tag => /\b(?:noindex|none)\b/i.test(tag.content))
+
 afterEach(cleanup)
 
 describe('public search documents', () => {
+  it('publishes the official home with its own website identity and public entry points', () => {
+    const home = parse('index.html')
+    const website = [...home.querySelectorAll('script[type="application/ld+json"]')]
+      .flatMap(script => [JSON.parse(script.textContent!)].flat().flatMap(node => node['@graph'] ?? node))
+      .find(node => node['@type'] === 'WebSite')
+    expect(website?.url).toBe(origin + '/')
+    expect(website.name).toBe(brand)
+    expect([website.alternateName].flat().some(name => typeof name === 'string' && name.trim())).toBe(true)
+    expect(home.title).not.toBe(landing.title)
+    for (const path of ['/landing', '/guides/']) expect(home.querySelector('a[href="' + path + '"]')).not.toBeNull()
+  })
+
+  it.each(['/', '/landing'])('keeps one nonempty search verification tag per provider on %s', path => {
+    const doc = parse(htmlFile(path))
+    for (const name of ['google-site-verification', 'naver-site-verification']) {
+      const tags = doc.head.querySelectorAll<HTMLMetaElement>('meta[name="' + name + '"]')
+      // Assert counts and presence only so failures never print the verification content.
+      expect(tags.length, name).toBe(1)
+      expect(Boolean(tags[0].content.trim()), name).toBe(true)
+    }
+  })
+
+  it.each(appPaths)('keeps %s on its own non-indexable app shell', path => {
+    const file = htmlFile(path)
+    expect(files.has(file)).toBe(true)
+    const doc = parse(file)
+    expect(hasNoindex(doc)).toBe(true)
+    expect(doc.head.querySelector('link[rel="canonical"]')).toBeNull()
+  })
+
   it('renders answers and plan prices from the same data as the landing page, without a browser', () => {
     const doc = parse('landing.html')
     const schema = JSON.parse(doc.querySelector('script[type="application/ld+json"]')!.textContent!)
@@ -58,18 +93,41 @@ describe('public search documents', () => {
 
   it('limits discovery to the public list and never sends the member app bundle to guide readers', () => {
     const sitemap = new DOMParser().parseFromString(files.get('sitemap.xml')!, 'application/xml')
-    expect([...sitemap.querySelectorAll('loc')].map(el => el.textContent)).toEqual(publicPages.map(page => origin + page.path))
+    const urls = [...sitemap.querySelectorAll('loc')].map(el => el.textContent)
+    expect(urls).toHaveLength(10)
+    expect(urls).toContain(origin + '/')
+    expect(urls).toEqual(publicPages.map(page => origin + page.path))
+    const links = files.get('llms.txt')?.match(/https:\/\/[^\s)<>]+/g)
     for (const page of publicPages) {
-      const doc = parse(page.path === '/guides/' ? 'guides/index.html' : page.path.slice(1) + '.html')
-      expect(doc.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(origin + page.path)
+      const doc = parse(htmlFile(page.path))
+      expect(hasNoindex(doc), page.path).toBe(false)
+      const canonicals = doc.head.querySelectorAll('link[rel="canonical"]')
+      expect(canonicals.length).toBe(1)
+      expect(canonicals[0].getAttribute('href')).toBe(origin + page.path)
       expect(doc.querySelectorAll('h1')).toHaveLength(1)
+      expect(doc.querySelector('h1')?.textContent).toMatch(/\S/)
       expect(doc.title).toBe(page.title)
-      expect(files.get('llms.txt')).toContain(origin + page.path)
+      expect(links).toContain(origin + page.path)
       if (page.path.startsWith('/guides/')) {
         expect(doc.querySelector('script[type="module"]')).toBeNull()
         if (page.path !== '/guides/') expect(doc.querySelectorAll('article h2').length).toBeGreaterThan(1)
       }
     }
+  })
+
+  it('removes the official website metadata when the member home replaces it at the same URL', () => {
+    const head = (signedIn: boolean) => <MemoryRouter initialEntries={['/']}><RouteHead signedIn={signedIn} /></MemoryRouter>
+    const { rerender } = render(head(false))
+    const canonical = () => document.head.querySelector('link[rel="canonical"]')?.getAttribute('href')
+    expect(canonical()).toBe(origin + '/')
+    expect(hasNoindex(document)).toBe(false)
+    rerender(head(true))
+    expect(canonical()).toBeUndefined()
+    expect(hasNoindex(document)).toBe(true)
+    expect(document.head.querySelector('script[type="application/ld+json"]')).toBeNull()
+    rerender(head(false))
+    expect(canonical()).toBe(origin + '/')
+    expect(hasNoindex(document)).toBe(false)
   })
 
   it('removes public metadata when navigating away and restores it on re-entry', () => {
@@ -126,7 +184,7 @@ describe('question-led guide navigation', () => {
       expect(article.querySelector('a[href="/register"]')).not.toBeNull()
       expect(article.querySelector('a[href="/landing#pricing"]')).not.toBeNull()
     }
-    for (const path of ['/register', '/api/', '/subscribe', '/admin', '/my', '/login']) {
+    for (const path of [...appPaths, '/api/']) {
       for (const name of ['sitemap.xml', 'llms.txt']) expect(files.get(name)).not.toContain(origin + path)
     }
   })

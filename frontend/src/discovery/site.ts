@@ -15,6 +15,13 @@ export type PublicPage = {
   published?: string
 }
 
+export const home = {
+  modified: '2026-12-26',
+  path: '/',
+  title: 'BitMan 오늘 뭐사? 공식 홈 | 국내 주식 AI 조건검색 앱',
+  description: '비트맨 오늘 뭐사?에서 외국인·기관 순매수와 거래대금을 문장으로 검색하고, 눌림목 반등 양봉을 찾는 기준과 포착 후 성과를 확인하세요. 무료 가입으로 홈을 미리 볼 수 있습니다.',
+}
+
 export const landing = {
   modified: '2026-12-26',
   path: '/landing',
@@ -81,7 +88,7 @@ export const install = {
   description: 'Android Chrome과 iPhone Safari에서 별도 APK 없이 BitMan을 홈 화면에 추가하는 방법입니다.',
 }
 
-export const publicPages = [landing, guideIndex, ...Object.values(guides), install]
+export const publicPages = [home, landing, guideIndex, ...Object.values(guides), install]
 
 export const questions = [
   {

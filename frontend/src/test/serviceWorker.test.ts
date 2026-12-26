@@ -95,6 +95,16 @@ describe('service worker app-shell recovery', () => {
     expect(await (await app.request('/landing'))!.text()).toBe(html)
     expect((await app.request('/guides/stock-screening'))!.type).toBe('error')
   })
+  it('does not save the public home over private pages or retain URL parameters', async () => {
+    const app = worker()
+    await app.lifecycle('install')
+    app.setHtml('Public introduction')
+    await app.request('/?utm_source=public')
+    app.setOffline()
+    expect(await (await app.request('/'))!.text()).toBe('Public introduction')
+    expect(await (await app.request('/admin'))!.text()).toBe(html)
+    expect(await (await app.request('/register?plan=SIX_MONTHS'))!.text()).toBe(html)
+  })
   it('keeps landing and individual guides distinct from the offline app across campaign URLs', async () => {
     const app = worker()
     await app.lifecycle('install')

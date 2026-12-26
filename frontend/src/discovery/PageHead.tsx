@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router-dom'
 import { SUBSCRIPTION_PLANS } from '../lib/subscriptionPlans'
-import { brand, guideIndex, guides, install, landing, origin, type PublicPage } from './site'
+import { brand, guideIndex, guides, home, install, landing, origin, type PublicPage } from './site'
 
 const image = origin + '/images/bitman-agent-v1.png'
 const publisher = { '@type': 'Organization', name: 'BitMan', url: origin + landing.path }
@@ -11,6 +11,13 @@ function structuredData(page: PublicPage) {
   const url = origin + page.path
   const common = {
     '@context': 'https://schema.org', url, inLanguage: 'ko-KR', description: page.description, publisher, image,
+  }
+  if (page.path === home.path) {
+    return {
+      ...common, '@type': 'WebSite', name: brand, alternateName: ['비트맨 오늘 뭐사', 'BitMan'],
+      '@id': url + '#website',
+      about: { '@type': 'WebApplication', '@id': appId, name: brand, url: origin + landing.path },
+    }
   }
   if (page.path === install.path) return { ...common, '@type': 'WebPage', name: page.title }
   if (page.path === guideIndex.path) {
@@ -80,7 +87,8 @@ export function PageHead({ page }: { page?: PublicPage }) {
   </>
 }
 
-export function RouteHead() {
+export function RouteHead({ signedIn = false }: { signedIn?: boolean }) {
   const { pathname } = useLocation()
-  return createPortal(<PageHead page={pathname === landing.path ? landing : undefined} />, document.head)
+  const page = pathname === home.path && !signedIn ? home : pathname === landing.path ? landing : undefined
+  return createPortal(<PageHead page={page} />, document.head)
 }

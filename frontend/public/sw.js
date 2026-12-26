@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-public-guides-r67'
+const CACHE_NAME = 'bitman-public-home-r68'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',
@@ -10,7 +10,8 @@ const SHELL_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME)
-    const shell = await fetch('/index.html', { cache: 'no-store' })
+    // The login document is the same neutral React shell as the other account routes.
+    const shell = await fetch('/login', { cache: 'no-store' })
     if (!shell.ok) throw new Error('App shell unavailable')
     const html = await shell.clone().text()
     const assets = [...html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g)].map(match => match[1])
@@ -40,6 +41,7 @@ async function networkFirst(request, fallbackKey = request, offlineFallback) {
       try { await cache.put(fallbackKey, response.clone()) } catch { /* Full/unavailable cache must not block an online response. */ }
       return response
     }
+    if (fetched.status === 404) return response
     return (await cache.match(fallbackKey)) || response
   } catch {
     return (await cache.match(fallbackKey)) || (offlineFallback && await cache.match(offlineFallback)) || Response.error()
@@ -62,6 +64,10 @@ self.addEventListener('fetch', (event) => {
   // Pages serves each public document under an extensionless URL. Do not
   // retain campaign parameters or overwrite the SPA shell with a guide.
   const page = url.pathname.replace(/\.html$/, '').replace(/^\/guides(?:\/index)?$/, '/guides/')
+  if (page === '/' || page === '/index') {
+    event.respondWith(networkFirst(request, '/', '/index.html'))
+    return
+  }
   if (page === '/landing' || page.startsWith('/guides/')) {
     // A first visit can install the worker before it has cached the landing document.
     event.respondWith(networkFirst(request, page, page === '/landing' ? '/index.html' : undefined))

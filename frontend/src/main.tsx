@@ -1,7 +1,7 @@
 import { StrictMode, Suspense, lazy, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Routes, Route, useLocation, useNavigationType } from 'react-router-dom'
-import { AuthProvider } from './contexts/AuthContext'
+import { AuthProvider, useAuth } from './contexts/AuthContext'
 import AppLayout from './layouts/AppLayout'
 import HomePage from './pages/HomePage'
 import SupplyPage from './pages/SupplyPage'
@@ -30,11 +30,16 @@ const AdminPage = lazy(() => import('./pages/AdminPage').catch(() => ({
   </main>,
 })))
 
+function AppMetadata() {
+  const { user } = useAuth()
+  return <RouteHead signedIn={!!user} />
+}
+
 function AccountPageScroll() {
   const { pathname, hash } = useLocation()
   const navigation = useNavigationType()
   useLayoutEffect(() => {
-    if (navigation !== 'POP' && !hash && ['/login', '/register', '/subscribe', '/landing'].includes(pathname)) {
+    if (navigation !== 'POP' && !hash && ['/', '/login', '/register', '/subscribe', '/landing'].includes(pathname)) {
       window.scrollTo({ top: 0, behavior: 'instant' })
     }
   }, [pathname, hash, navigation])
@@ -74,7 +79,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
       <BrowserRouter>
-        <RouteHead />
+        <AppMetadata />
         <AccountPageScroll />
         <SubscriptionGateWatcher />
         <Routes>

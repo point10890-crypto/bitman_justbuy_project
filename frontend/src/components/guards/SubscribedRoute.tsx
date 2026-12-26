@@ -2,6 +2,7 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { memberTierOf } from '../../lib/memberTier'
 import { postAuthPath } from '../../lib/subscriptionPlans'
+import { Welcome } from '../../discovery/Welcome'
 import { formulaLogin } from '../../lib/formulaLink'
 import type { ReactNode } from 'react'
 
@@ -20,7 +21,13 @@ export default function SubscribedRoute({ children }: { children: ReactNode }) {
   if (isLoading) return <LoadingScreen />
 
   if (!user) {
-    if (location.pathname === '/') return <Navigate to={formulaLogin(location) ?? '/landing'} replace />
+    if (location.pathname === '/') {
+      // Keep strategy links on the existing sign-in flow, including its validation of duplicate IDs.
+      if (new URLSearchParams(location.search).has('formula')) {
+        return <Navigate to={formulaLogin(location) ?? '/landing'} replace />
+      }
+      return <Welcome />
+    }
     return <Navigate to="/login" state={{ message: '로그인이 필요한 서비스입니다.' }} replace />
   }
 

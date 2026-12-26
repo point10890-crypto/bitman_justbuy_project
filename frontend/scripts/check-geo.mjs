@@ -5,8 +5,8 @@ const canonical = 'https://bitman-justbuy.pages.dev'
 const hub = '/guides/'
 const guides = ['stock-screening', 'screening-modes', 'stock-evidence', 'strategy-history', 'performance', 'subscription']
   .map(slug => hub + slug)
-const pages = ['/landing', hub, ...guides, '/install']
-const appShellPaths = ['/', '/login', '/admin', '/my', '/subscribe', '/register', '/supply', '/history/closing-bet', '/research/events', '/performance']
+const pages = ['/', '/landing', hub, ...guides, '/install']
+const appShellPaths = ['/login', '/admin', '/my', '/subscribe', '/register', '/supply', '/history/closing-bet', '/research/events', '/performance']
 const noindex = /\b(?:noindex|none)\b/i
 const crawlers = ['*', 'oai-searchbot', 'googlebot', 'bingbot', 'yeti', 'perplexitybot']
 
@@ -91,9 +91,13 @@ function checkSchema(doc, path) {
       return node['@graph'] ?? node
     }))
   const url = canonical + path
-  const type = path === '/landing' ? 'WebApplication' : path === '/install' ? 'WebPage' : path === hub ? 'CollectionPage' : 'Article'
+  const type = { '/': 'WebSite', '/landing': 'WebApplication', '/install': 'WebPage', [hub]: 'CollectionPage' }[path] ?? 'Article'
   const primary = nodes.find(node => node['@type'] === type)
   assert.equal(primary?.url, url, `${path} missing or mismatched ${type} URL`)
+  if (path === '/') {
+    assert(typeof primary.name === 'string' && primary.name.trim(), 'Missing WebSite name')
+    assert([primary.alternateName].flat().some(name => typeof name === 'string' && name.trim()), 'Missing WebSite alternateName')
+  }
   if (!path.startsWith(hub)) return
 
   const updated = dateOnly(lastmod.get(url), `${path} sitemap lastmod`)
@@ -132,6 +136,13 @@ for (const path of [...pages, ...appShellPaths]) {
   }
 
   documents.set(path, doc)
+  if (path === '/' || path === '/landing') {
+    for (const name of ['google-site-verification', 'naver-site-verification']) {
+      const tags = doc.head.querySelectorAll(`meta[name="${name}"]`)
+      assert.equal(tags.length, 1, `${path} needs exactly one ${name} tag`)
+      assert(Boolean(tags[0].content.trim()), `${path} empty ${name} tag`)
+    }
+  }
   assert(!blocked.some(name => name === 'robots' || crawlers.includes(name)), `${path} has a robots noindex tag`)
   assert.equal(canonicals.length, 1, `${path} needs one canonical`)
   assert.equal(canonicals[0].getAttribute('href'), canonical + path, `${path} canonical`)
@@ -176,7 +187,8 @@ for (const [path, doc] of documents) {
     linked.add(pathname)
     if (hash) assert(documents.get(pathname).getElementById(decodeURIComponent(hash.slice(1))), `${path} broken link to ${target.href}`)
   }
-  const expected = path === '/landing' ? [hub, ...guides] : path === hub ? guides : guides.includes(path) ? [hub] : []
+  const expected = path === '/' ? ['/landing', hub]
+    : path === '/landing' ? [hub, ...guides] : path === hub ? guides : guides.includes(path) ? [hub] : []
   for (const url of expected) assert(linked.has(url), `${path} missing link to ${url}`)
 }
 console.log(`GEO smoke passed on ${base.origin} (${pages.length} public, ${appShellPaths.length} noindex)`)
