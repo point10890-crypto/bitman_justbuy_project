@@ -60,14 +60,14 @@ describe('public search documents', () => {
     const sitemap = new DOMParser().parseFromString(files.get('sitemap.xml')!, 'application/xml')
     expect([...sitemap.querySelectorAll('loc')].map(el => el.textContent)).toEqual(publicPages.map(page => origin + page.path))
     for (const page of publicPages) {
-      const doc = parse(page.path.slice(1) + '.html')
+      const doc = parse(page.path === '/guides/' ? 'guides/index.html' : page.path.slice(1) + '.html')
       expect(doc.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(origin + page.path)
       expect(doc.querySelectorAll('h1')).toHaveLength(1)
       expect(doc.title).toBe(page.title)
       expect(files.get('llms.txt')).toContain(origin + page.path)
       if (page.path.startsWith('/guides/')) {
         expect(doc.querySelector('script[type="module"]')).toBeNull()
-        expect(doc.querySelectorAll('article h2').length).toBeGreaterThan(1)
+        if (page.path !== '/guides/') expect(doc.querySelectorAll('article h2').length).toBeGreaterThan(1)
       }
     }
   })
@@ -101,4 +101,54 @@ describe('public search documents', () => {
     expect(writeText).toHaveBeenCalledWith(url)
     await waitFor(() => expect(doc.getElementById('copy-status')?.textContent).toContain(allowed ? '복사했습니다' : url))
   })
+})
+
+describe('question-led guide navigation', () => {
+  it('publishes a browsable collection with real links, breadcrumbs and a public-only sitemap', () => {
+    const hub = parse('guides/index.html')
+    const collection = JSON.parse(hub.querySelector('script[type="application/ld+json"]')!.textContent!)
+    const articles = Object.values(guides)
+    expect(collection['@type']).toBe('CollectionPage')
+    expect(collection.mainEntity.itemListElement.map((entry: { url: string }) => entry.url))
+      .toEqual(articles.map(guide => origin + guide.path))
+    expect(parse('landing.html').querySelector('a[href="/guides/"]')).not.toBeNull()
+    const sitemap = new DOMParser().parseFromString(files.get('sitemap.xml')!, 'application/xml')
+    for (const guide of articles) {
+      expect(hub.querySelector('main a[href="' + guide.path + '"]')?.textContent).toContain(guide.title)
+      const article = parse(guide.path.slice(1) + '.html')
+      const [data, trail] = [...article.querySelectorAll('script[type="application/ld+json"]')].map(script => JSON.parse(script.textContent!))
+      const loc = [...sitemap.querySelectorAll('loc')].find(el => el.textContent === data.url)
+      expect(data.dateModified).toBe(loc?.nextElementSibling?.textContent)
+      expect(article.querySelector('time')?.dateTime).toBe(data.dateModified)
+      expect(data.datePublished <= data.dateModified).toBe(true)
+      expect(trail.itemListElement.map((item: { item: string }) => item.item)).toEqual([origin + '/landing', origin + '/guides/', data.url])
+      expect(article.querySelector('a[href="/guides/"]')).not.toBeNull()
+      expect(article.querySelector('a[href="/register"]')).not.toBeNull()
+      expect(article.querySelector('a[href="/landing#pricing"]')).not.toBeNull()
+    }
+    for (const path of ['/register', '/api/', '/subscribe', '/admin', '/my', '/login']) {
+      for (const name of ['sitemap.xml', 'llms.txt']) expect(files.get(name)).not.toContain(origin + path)
+    }
+  })
+
+  it('shows terms, the masked preview and the same amounts as the signup flow', () => {
+    const doc = parse('guides/subscription.html')
+    const article = doc.querySelector('article')!.textContent!
+    for (const plan of SUBSCRIPTION_PLANS) {
+      expect(article).toContain(plan.label)
+      expect(article).toContain(plan.price.toLocaleString('ko-KR') + '원')
+    }
+    for (const text of ['미리보기', '입금자명', '자동 결제', '만료일', '한국 시간']) expect(article).toContain(text)
+    expect(doc.querySelector('a[href="/subscribe?plan=SIX_MONTHS"]')).not.toBeNull()
+  })
+})
+
+it('copies only the example query without its control or referral data', async () => {
+  const doc = parse('guides/stock-screening.html')
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  runInNewContext(readFileSync('public/guide.js', 'utf8'), { document: doc, navigator: { clipboard: { writeText } } })
+  const example = doc.querySelector<HTMLButtonElement>('.examples dt button')!
+  example.click()
+  await waitFor(() => expect(example.textContent).toBe('복사 완료'))
+  expect(writeText).toHaveBeenCalledWith('거래대금 100억 이상인 코스피 종목')
 })

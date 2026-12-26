@@ -1,10 +1,17 @@
-import { brand, guides, guidesUpdated, install, landing } from './site'
+import { brand, guideIndex, guides, install, landing } from './site'
+import { PerformanceGuide, StrategyGuide } from './RecordGuides'
+import { SubscriptionGuide } from './SubscriptionGuide'
 import { PageHead } from './PageHead'
 
 function SearchGuide() {
   return <>
     <p className="lead">BitMan 홈의 ‘종목·조건 검색’에 시장과 기준을 함께 적어 보세요. 처음에는 거래대금처럼 결과를 확인하기 쉬운 조건 하나로 시작하면 됩니다.</p>
-    <section>
+    <section id="search-type">
+      <h2>조건검색과 AI 종목 분석 중 어느 쪽을 쓰면 되나요?</h2>
+      <p>여러 종목 중 기준에 맞는 후보를 찾고 싶다면 ‘조건으로 찾기’에서 문장을 입력하고 ‘AI 조건검색’을 누르세요. 관심 종목을 정했다면 ‘AI 종목 분석’에서 종목명과 질문을 입력한 뒤 ‘분석 실행’을 누릅니다. 새 분석은 일일 분석 횟수에서 차감될 수 있습니다.</p>
+      <p>아래 예시는 로그인 없이 읽거나 복사할 수 있습니다. 실제 검색과 상세 분석은 <a href={guides.subscription.path + '#preview'}>이용권 승인 후</a> 열립니다.</p>
+    </section>
+    <section id="examples">
       <h2>검색창에 바로 넣어 볼 문장</h2>
       <dl className="examples">
         <dt>거래대금 100억 이상인 코스피 종목</dt>
@@ -19,6 +26,11 @@ function SearchGuide() {
         <dd>같은 돌파 조건에 거래량 기준을 더합니다. 직전 20거래일 평균 거래량의 1.5배 이상인 종목을 최대 5개 보여줍니다.</dd>
       </dl>
       <p>신고가, 돌파, 눌림목은 전 거래일까지의 일봉으로 확인합니다. 검색에 사용한 후보 수와 기준일은 결과의 조회 범위와 종목별 근거에서 확인하세요.</p>
+    </section>
+    <section id="volume-example">
+      <h2>거래량 1.5배는 몇 주인가요?</h2>
+      <p>직전 20거래일의 하루 평균 거래량이 10만 주라고 가정하면 기준은 15만 주입니다. 기준일 거래량이 16만 주면 거래량 조건을 통과합니다. 다만 주가가 전날부터 줄곧 20일선 위에 있었다면 새로 돌파한 날이 아니므로 마지막 예시의 두 조건을 모두 충족하지는 않습니다.</p>
+      <p>실제 결과에서는 <a href={guides.evidence.path}>검출 근거</a>를 열어 비교 기간과 각 조건의 판정을 확인하세요.</p>
     </section>
     <section>
       <h2>급등 후 눌림목 반등 종목은 어떻게 찾나요?</h2>
@@ -115,11 +127,29 @@ function EvidenceGuide() {
   </>
 }
 
-const articles = { search: SearchGuide, modes: ModeGuide, evidence: EvidenceGuide }
+const articles = {
+  search: SearchGuide, modes: ModeGuide, evidence: EvidenceGuide,
+  strategy: StrategyGuide, performance: PerformanceGuide, subscription: SubscriptionGuide,
+}
 
-export function Guide({ topic }: { topic: keyof typeof guides }) {
-  const page = guides[topic]
-  const Article = articles[topic]
+function Directory() {
+  return <>
+    <p className="lead">BitMan은 국내 주식 후보를 조건으로 찾고, 포착 근거와 이후의 가격 변화를 확인하는 웹앱입니다. 궁금한 질문을 고르면 로그인 없이 답을 볼 수 있습니다.</p>
+    <nav className="directory" aria-label="질문별 사용 가이드">
+      {Object.values(guides).map(guide => (
+        <a href={guide.path} key={guide.path}>
+          <span>{guide.label}</span>
+          <h2>{guide.title}</h2>
+          <p>{guide.description}</p>
+        </a>
+      ))}
+    </nav>
+  </>
+}
+
+export function Guide({ topic }: { topic?: keyof typeof guides }) {
+  const page = topic ? guides[topic] : guideIndex
+  const Content = topic ? articles[topic] : Directory
   return <html lang="ko">
     <head>
       <meta charSet="utf-8" />
@@ -136,27 +166,38 @@ export function Guide({ topic }: { topic: keyof typeof guides }) {
         <a href={install.path}>앱 설치</a>
       </header>
       <main>
+        <nav className="breadcrumb" aria-label="현재 위치">
+          <a href={landing.path}>앱 소개</a>
+          {topic ? <>
+            <a href={guideIndex.path}>사용 가이드</a>
+            <span aria-current="page">{guides[topic].label}</span>
+          </> : <span aria-current="page">사용 가이드</span>}
+        </nav>
         <article>
           <h1>{page.title}</h1>
           <div className="byline">
-            <span>BitMan 작성 · <time dateTime={guidesUpdated}>{guidesUpdated.replaceAll('-', '.')}</time> 수정</span>
+            <span>BitMan 작성 · <time dateTime={page.modified}>{page.modified.replaceAll('-', '.')}</time> 기준</span>
             <button type="button" id="copy-link" hidden>링크 복사</button>
           </div>
           <p id="copy-status" role="status" />
-          <Article />
+          <Content />
         </article>
         <aside>
-          <strong>BitMan 이용 안내</strong>
-          <p>무료 가입 후 홈 미리보기를 이용할 수 있습니다. 전체 종목과 상세 분석은 이용권 승인 후 열립니다. 검색 결과는 투자 참고 정보이며 수익을 보장하지 않습니다.</p>
-          <a className="action" href={landing.path}>BitMan 기능과 이용권 보기</a>
+          <strong>BitMan 홈 미리보기</strong>
+          <p>처음 가입하면 포착 시각과 성과 요약을 볼 수 있습니다. 종목명, 가격과 상세 분석은 이용권 승인 후 열립니다.</p>
+          <div className="guide-actions">
+            <a className="action" href="/register">무료 가입하고 둘러보기</a>
+            <a href={landing.path + '#pricing'}>이용권 비교</a>
+          </div>
         </aside>
-        <nav aria-label="다른 사용 가이드">
+        {topic && <nav aria-label="다른 사용 가이드">
           <h2>함께 읽기</h2>
           {Object.values(guides).filter(item => item !== page).map(item =>
             <a href={item.path} key={item.path}>{item.title}</a>)}
-        </nav>
+        </nav>}
+        <p className="disclaimer">검색 결과와 과거 성과는 투자 참고 정보입니다. BitMan은 주문을 실행하거나 수익을 보장하지 않습니다.</p>
       </main>
-      <footer>BitMan 사용 가이드 <a href={landing.path + '#faq'}>자주 묻는 질문</a></footer>
+      <footer><a href={guideIndex.path}>전체 가이드</a><a href={landing.path + '#faq'}>자주 묻는 질문</a></footer>
     </body>
   </html>
 }

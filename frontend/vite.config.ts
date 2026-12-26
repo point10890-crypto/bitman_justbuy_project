@@ -1,15 +1,31 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Connect } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+
+// Match the public directory URL served by Pages instead of falling back to the app shell.
+const guideDirectory: Connect.NextHandleFunction = (req, res, next) => {
+  const url = req.url ?? ''
+  if (url.split('?')[0] !== '/guides') return next()
+  res.writeHead(308, { Location: '/guides/' + url.slice('/guides'.length) })
+  res.end()
+}
 
 export default defineConfig({
   base: '/',
   plugins: [react(), tailwindcss(), {
     name: 'public-guides',
+    configurePreviewServer(server) {
+      server.middlewares.use(guideDirectory)
+    },
     configureServer(server) {
+      server.middlewares.use(guideDirectory)
       server.middlewares.use(async (req, res, next) => {
         const path = req.url?.split('?')[0]
+        if (path === '/install') {
+          req.url = req.url?.replace('/install', '/install.html')
+          return next()
+        }
         if (!path?.startsWith('/guides/')) return next()
         try {
           const { guideDocuments } = await server.ssrLoadModule('/src/discovery/render.tsx')

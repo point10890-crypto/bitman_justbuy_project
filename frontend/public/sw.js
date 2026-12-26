@@ -1,6 +1,6 @@
 /** BitMan Service Worker - freshness-first app shell */
 
-const CACHE_NAME = 'bitman-v20261219-formula-cards-r55'
+const CACHE_NAME = 'bitman-public-guides-r67'
 const SHELL_ASSETS = [
   '/manifest.json',
   '/install.html',
@@ -61,8 +61,8 @@ self.addEventListener('fetch', (event) => {
 
   // Pages serves each public document under an extensionless URL. Do not
   // retain campaign parameters or overwrite the SPA shell with a guide.
-  const page = url.pathname.replace(/\.html$/, '')
-  if (page === '/landing' || page === '/guides' || page.startsWith('/guides/')) {
+  const page = url.pathname.replace(/\.html$/, '').replace(/^\/guides(?:\/index)?$/, '/guides/')
+  if (page === '/landing' || page.startsWith('/guides/')) {
     // A first visit can install the worker before it has cached the landing document.
     event.respondWith(networkFirst(request, page, page === '/landing' ? '/index.html' : undefined))
     return

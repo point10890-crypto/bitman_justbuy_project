@@ -1,7 +1,7 @@
 (() => {
   const button = document.getElementById('install-button')
   const status = document.getElementById('install-status')
-  const installUrl = new URL('/install.html', location.origin).href
+  const installUrl = new URL('/install', location.origin).href
   document.getElementById('install-url').value = installUrl
   let promptEvent = null
   let installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true
@@ -15,7 +15,7 @@
   if (/Android/i.test(navigator.userAgent)) {
     const chrome = document.getElementById('chrome-link')
     chrome.hidden = false
-    chrome.href = `intent://${location.host}/install.html#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(installUrl)};end`
+    chrome.href = `intent://${location.host}/install#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(installUrl)};end`
   }
   window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault()

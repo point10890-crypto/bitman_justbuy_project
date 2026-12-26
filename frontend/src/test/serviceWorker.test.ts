@@ -100,6 +100,8 @@ describe('service worker app-shell recovery', () => {
     await app.lifecycle('install')
     app.setHtml('Landing')
     await app.request('/landing?utm_source=chatgpt.com')
+    app.setHtml('Guide index')
+    await app.request('/guides/?from=chat')
     app.setHtml('First guide')
     await app.request('/guides/stock-screening')
     app.setHtml('Second guide')
@@ -110,6 +112,8 @@ describe('service worker app-shell recovery', () => {
 
     expect(await (await app.request('/'))!.text()).toBe(html)
     expect(await (await app.request('/landing.html'))!.text()).toBe('Landing')
+    expect(await (await app.request('/guides'))!.text()).toBe('Guide index')
+    expect(await (await app.request('/guides/index.html'))!.text()).toBe('Guide index')
     expect(await (await app.request('/guides/stock-screening'))!.text()).toBe('Revised guide')
     expect(await (await app.request('/guides/stock-evidence?ref=other'))!.text()).toBe('Second guide')
     const keys = [...app.stores.values()].flatMap(cache => [...cache.keys()])

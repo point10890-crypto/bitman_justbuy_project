@@ -30,6 +30,9 @@ it('offers Android browser instructions and a public launch link without login o
   expect(document.getElementById('chrome-link')!.getAttribute('href')).toContain('package=com.android.chrome')
   expect(document.querySelector('a[href="/"]')).not.toBeNull()
   expect(app.register).toHaveBeenCalledWith('/sw.js')
+  document.getElementById('copy-link')!.click()
+  expect(app.clipboard).toHaveBeenCalledWith('https://bitman-justbuy.pages.dev/install')
+  expect(document.getElementById('chrome-link')!.getAttribute('href')).toContain('/install#Intent')
   await waitFor(() => expect(document.getElementById('service-status')!.textContent).toContain('서버 연결 정상'))
 })
 

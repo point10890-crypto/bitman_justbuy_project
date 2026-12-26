@@ -136,3 +136,15 @@
 @media (max-width: 340px) {
   .member-landing .bm-landing-nav .bitman-logo-copy small { display: none; }
 }
+
+.bm-guides .bm-section-head .bm-directory-link {
+  display: inline-flex; color: #f4cf56; margin-top: 12px; padding: 8px 0;
+  border-bottom: none; font-size: 15px; text-decoration: underline; text-underline-offset: 5px;
+}
+.bm-guides nav a { display: grid; grid-template-columns: 8em 1fr auto; text-wrap: pretty; }
+.bm-guides nav a span { color: #acc0d6; font-size: 14px; }
+.bm-plan-note a { display: inline-block; color: #f4cf56; text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 650px) {
+  .bm-guides nav a { grid-template-columns: 1fr auto; gap: 5px 16px; }
+  .bm-guides nav a span { grid-column: 1 / -1; font-size: 13px; }
+}

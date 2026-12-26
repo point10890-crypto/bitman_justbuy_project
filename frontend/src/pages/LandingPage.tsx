@@ -4,7 +4,7 @@ import { PWAInstallPrompt } from '../components/app/PWAInstallPrompt'
 import { useAuth } from '../contexts/AuthContext'
 import { AgentMascot } from '../components/app/AgentMascot'
 import { formatWon, SUBSCRIPTION_PLANS, subscribePath } from '../lib/subscriptionPlans'
-import { guides, questions, install } from '../discovery/site'
+import { guideIndex, guides, questions, install, monthly, monthlyAverage, sixMonthSaving, sixMonths } from '../discovery/site'
 import './LandingPage.css'
 
 const KAKAO_URL = 'https://open.kakao.com/o/sJVLbWUe'
@@ -94,12 +94,12 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
         <div className="bm-hero-copy">
           <p className="bm-eyebrow">국내 주식 AI 조건검색</p>
           <h1>BitMan 오늘 뭐사?</h1>
-          <p className="bm-hero-desc">거래대금과 수급으로 국내 주식 후보를 찾고, 왜 포착됐는지 시세·공시와 AI 요약을 함께 확인하세요.</p>
+          <p className="bm-hero-desc">“외국인과 기관이 동시에 매수하는 종목”처럼 조건을 문장으로 검색하고, 포착 근거와 이후의 가격 변화를 확인하세요.</p>
           <div className="bm-hero-actions">
             <Link to="/register">무료 가입하고 둘러보기</Link>
             <a href="#pricing">이용권 비교</a>
           </div>
-          <p className="preview-disclosure">가입 시 종목명·가격이 가려진 미리보기를 제공합니다.<br />전체 분석은 1개월 {formatWon(SUBSCRIPTION_PLANS[0].price)}부터 이용할 수 있습니다.</p>
+          <p className="preview-disclosure">가입 시 종목명·가격이 가려진 미리보기를 제공합니다.<br />전체 분석은 {monthly.label} {formatWon(monthly.price)}부터 이용할 수 있습니다.</p>
           <a className="bm-search-example" href="#example">가입 없이 조건검색 예시 보기</a>
         </div>
       </section>
@@ -125,11 +125,12 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
       <section className="bm-section bm-guides" id="guides">
         <div className="bm-section-head">
           <h2>조건검색 사용 가이드</h2>
-          <p>로그인 없이 읽을 수 있습니다.</p>
+          <p>포착 조건부터 성적표 읽는 법까지 로그인 없이 확인하세요.</p>
+          <a className="bm-directory-link" href={guideIndex.path}>질문별 가이드 전체 보기</a>
         </div>
         <nav aria-label="조건검색 사용 가이드">
           {Object.values(guides).map(guide => (
-            <a href={guide.path} key={guide.path}>{guide.title}</a>
+            <a href={guide.path} key={guide.path}><span>{guide.label}</span>{guide.title}</a>
           ))}
         </nav>
       </section>
@@ -155,15 +156,15 @@ export function LandingContent({ staticPage = false }: { staticPage?: boolean })
         <div className="bm-plan-grid">
           {SUBSCRIPTION_PLANS.map(plan => (
             <article className={`bm-plan-card${plan.id === 'SIX_MONTHS' ? ' six-months' : ''}`} key={plan.id}>
-              <div className="bm-plan-heading"><h3>{plan.label} 이용권</h3>{plan.id === 'SIX_MONTHS' && <span>30,000원 절약</span>}</div>
+              <div className="bm-plan-heading"><h3>{plan.label} 이용권</h3>{plan.id === 'SIX_MONTHS' && <span>{formatWon(sixMonthSaving)} 절약</span>}</div>
               <strong className="bm-price">{formatWon(plan.price)}</strong>
-              <p className="bm-plan-payment">{plan.id === 'SIX_MONTHS' ? '6개월 일시 납부 · 월 25,000원꼴' : '1개월 일시 납부'}</p>
-              <p>{plan.id === 'SIX_MONTHS' ? '1개월 이용권 6회 대비 30,000원 저렴합니다.' : '한 달 동안 BitMan 전체 분석을 이용하세요.'}</p>
+              <p className="bm-plan-payment">{plan.id === 'SIX_MONTHS' ? plan.label + ' 일시 납부 · 월 ' + formatWon(monthlyAverage) + '꼴' : plan.label + ' 일시 납부'}</p>
+              <p>{plan.id === 'SIX_MONTHS' ? monthly.label + ' 이용권 ' + sixMonths.months + '회 대비 ' + formatWon(sixMonthSaving) + ' 저렴합니다.' : '한 달 동안 BitMan 전체 분석을 이용하세요.'}</p>
               <Link to={subscribePath(plan.id)}>{plan.label} 구독 선택</Link>
             </article>
           ))}
         </div>
-        <p className="bm-plan-note">가입은 무료이며, 계좌 입금 확인 후 이용권이 활성화됩니다. 자동 결제는 되지 않습니다.</p>
+        <p className="bm-plan-note">가입은 무료이며, 계좌 입금 확인 후 이용권이 활성화됩니다. 자동 결제는 되지 않습니다. <a href={guides.subscription.path + '#expiry'}>승인과 연장 기준 보기</a></p>
       </section>
 
       <section className="bm-section bm-questions" id="faq">
